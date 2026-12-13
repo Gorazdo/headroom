@@ -1,0 +1,8 @@
+{
+  "name": "headroom-dev",
+  "private": true,
+  "description": "Dev only: the screenshot loop (scripts/shots.sh). The plugin itself needs no install.",
+  "devDependencies": {
+    "playwright-core": "1.64.0"
+  }
+}

@@ -22,26 +22,38 @@ A pane beside the chat, one column, that costs zero tokens: it reads the activit
 
 ```
 headroom · neurofolio
-▶ Open :10150 and press Save
-[Start (draft)  ⌃X H] [Another step] [✓ Done]
-████████████░░░░░░░░░░░░░░░░ 3/7
+──────────────────────────────────────────
+
+▶ open :10150 and press Save
+Check saving
+
+ ^G Start  ▕other step▏ ▕✓▏
+A look step: it changes nothing.
+
+██████████████░░░░░░░░░░░░░░░░░░░░    3/7
 to “enough”: 2 more
-✓ Map the tickets            ●
-▶ Check saving               ●
-· Snapshots 320/768/1024     ○
-stopped at “fix the save in writer”
+
+✓ Map the tickets                        ●
+▶ Check saving                           ●
+· Snapshots 320/768/1024                 ○
+● must today   ○ if energy
+
+stopped at
+“fix the save in writer”
 ```
 
-- **One key: `ctrl+x h`** (from the prompt; `h` while the pane has focus) does the main thing of whatever the pane shows: break the work into steps, accept the draft plan, confirm a proposed tick, or start the current step. A `look` step starts at once; a `do` step lands in the prompt as a draft and you press Enter. (`ctrl+g` was the first pick, but Claude Code binds it to "open in editor".)
-- **The plan is the agent's to write, yours to tick.** No plan: the key sends a ready prompt asking for 3–7 steps. The agent writes a draft to `~/.claude/headroom/ladders/<project>.json`; you accept with the key. When the agent thinks a step is done it sets `maybeDone`, and the pane asks "confirm ✓?": one key. Your own ✓ button stays. Schema: `types/index.d.ts` and the output style.
+The pane uses Claude Code theme keys only (`planMode` teal as its accent, `inactive`, `success`, `inverseText`), so it follows your theme, dark or light. The API has no way to read the chat accent colour itself. Every slot keeps its rows (the plan list always takes 7), so the pane does not jump when its state changes.
+
+- **One key: `ctrl+g`** from the prompt (or click the filled button) does the main thing of whatever the pane shows: break the work into steps, accept the draft plan, confirm a proposed tick, or start the current step. A `look` step starts at once; a `do` step lands in the prompt as a draft and you press Enter. headroom takes `ctrl+g` from Claude Code’s "open in editor". (0.2.0 used `ctrl+x h`, but a chord never reaches a plugin’s key hook, so it did nothing.)
+- **The plan is the agent's to write, yours to tick.** No plan: the key sends a ready prompt asking for 3–7 steps. The agent writes a draft to `<data dir>/ladders/<project>.json`; you accept with the key. When the agent thinks a step is done it sets `maybeDone`, and the pane asks "confirm ✓?": one key. Your own ✓ button stays. Schema: `types/index.d.ts` and the output style.
 - **Coming back.** The gap is the time since this project's last prompt or reply in the activity log. Under 20 min nothing changes; 20 min to 3 h puts where you stopped on top; 3 h to 2 days opens with what is done and a "show what already works" look step; over 2 days offers three choices: check the plan, continue as is, not today.
 - **Toasts** only answer what you did: `✓ 4/7`, "plan accepted". Nothing fires on a timer.
 - **`/headroom`** opens the pane (it opens by itself in windows of 144 columns or more). `/headroom tour` replays the tour, `/headroom skip` ends it.
-- **Status line.** Narrow windows do not seat the pane unasked, so headroom pins one plain line under the prompt, `▶ 4/7 Check saving`. Nothing to set up: it is the plugin's own status entry, beside your `statusLine` if you have one.
+- **Status line.** Narrow windows do not seat the pane unasked, so headroom pins one plain line under the prompt, `headroom: ▶ 4/7 Check saving`. Nothing to set up: it is the plugin's own status entry, beside your `statusLine` if you have one.
 
 ### The tour
 
-On first run (or `/headroom tour`) the pane runs a four-step tour on a practice project: a fake activity log and plan in `~/.claude/headroom-tour/`, never your real `~/.claude/headroom/`. You accept the plan, press the key on a look step (the agent replies one line), confirm a tick the tour proposes, and see the "back after 3 h" state. One toast per step; under two minutes; `s` in the pane or `/headroom skip` skips it. It is the same code as real use with only the data dir swapped, and the same fixture is the plugin test.
+On first run (or `/headroom tour`) the pane runs a four-step tour on a practice project held in memory: the draft plan, a look step, a proposed tick, coming back after 3 h. `ctrl+g` moves on; nothing is sent to the model and nothing is written, except the first-run flag `<data dir>/toured` when it ends. `/headroom skip` (or the skip line) ends it. 0.2.0 sent the tour’s step to the agent as a real prompt, which named the session after it and seeded your real plan; that is gone.
 
 ## Install
 
@@ -69,6 +81,14 @@ bash scripts/test.sh
 ```
 
 It pipes fake hook JSON into the script against a temp log (`HEADROOM_LOG`) with a fixed clock (`HEADROOM_NOW`), one check per tier. Then it runs `claude plugin test .`: the tour driven end to end on its simulated project (`tests/tour.test.tsx`), the skip key, and the four gap wordings. A broken tour turns it red.
+
+### The visual loop
+
+```bash
+bash scripts/shots.sh
+```
+
+Drives a real `claude --plugin-dir .` in tmux (a private socket, `HEADROOM_DIR` in `shots/`, no model call), walks the tour with `ctrl+g` and every pane state (no plan, draft, step, confirm, enough, back after 3 h, long away), in a 110-column window, a 200-column one and the light theme, and writes PNGs to `shots/` (`*-pane.png` is the pane alone). It fails if the first run does not show the tour, if the tour writes a plan, or if a state never appears. Needs tmux and `pnpm install` (playwright-core, Chromium from the Playwright cache).
 
 ## Later (v2)
 

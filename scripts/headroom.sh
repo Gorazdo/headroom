@@ -4,11 +4,11 @@
 # UserPromptSubmit it also measures the gap since the last event (here and
 # anywhere) and adds a short note for Claude only when a return tier hits.
 # Bash + jq only. Silent, fast, never blocks: every path exits 0.
-#   HEADROOM_LOG  log path (default ~/.claude/headroom/activity.jsonl)
+#   HEADROOM_LOG  log path (default $HEADROOM_DIR/activity.jsonl, HEADROOM_DIR default ~/.claude/headroom)
 #   HEADROOM_NOW  epoch seconds, for tests
 # Off switch: create a file named "off" next to the log.
 
-LOG="${HEADROOM_LOG:-$HOME/.claude/headroom/activity.jsonl}"
+LOG="${HEADROOM_LOG:-${HEADROOM_DIR:-$HOME/.claude/headroom}/activity.jsonl}"
 NOW="${HEADROOM_NOW:-$(date +%s)}"
 command -v jq >/dev/null 2>&1 || exit 0
 [ -e "${LOG%/*}/off" ] && exit 0
