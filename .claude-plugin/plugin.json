@@ -1,10 +1,11 @@
 {
   "name": "headroom",
-  "description": "Working-memory companion — remembers where you stopped, offers the first easy step back in, structured reports",
-  "version": "0.1.0",
+  "description": "Working-memory companion: a side pane with one first step and one key, plus where you stopped, a status line and structured reports",
+  "version": "0.2.0",
   "author": {
     "name": "gorazdo"
   },
   "license": "MIT",
-  "repository": "https://github.com/gorazdo/headroom"
+  "repository": "https://github.com/gorazdo/headroom",
+  "types": "./types/index.d.ts"
 }

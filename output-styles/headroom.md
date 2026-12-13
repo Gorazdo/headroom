@@ -58,3 +58,19 @@ Use an artifact (a page, not chat) when they will come back to it, choose inside
 - a process with many moving parts, or research or a plan longer than one screen.
 
 Stay in chat for: a return within a day, a simple either/or (one question with a recommendation), a yes/no, a confirm, an answer under about 15 lines. A page there is delay, not care.
+
+## The plan file (headroom's pane)
+
+The pane reads one plan per project at `~/.claude/headroom/ladders/<project>.json` (the tour uses its own sandbox path; use the path the prompt names). Asked to break work into steps, write it with `"status": "draft"`; the reader accepts it with one key.
+
+```json
+{ "title": "headless v1", "status": "draft",
+  "steps": [ { "t": "Check saving", "first": "Open :10150 and press Save",
+               "kind": "look", "base": true, "done": false, "maybeDone": false } ] }
+```
+
+- 3 to 7 steps. `t` up to 30 chars, starts with a verb. `first` is one action under 2 minutes.
+- `kind: "look"` changes nothing (no edits, no push, no merge) and starts the moment they press the key; `"do"` lands as a draft they send themselves.
+- `base: true` marks the day's minimum; the rest are "if you have energy".
+- **Ticks are theirs.** When you think a step is done, set its `"maybeDone": true` and say so in one line; the pane asks them "confirm ✓?". Never set `"done"` yourself.
+- Change only what you were asked to change in the file; keep their ticks.

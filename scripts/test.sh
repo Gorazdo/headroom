@@ -45,4 +45,11 @@ check "switch     -> parked hint" 300 /w/other "you were just in other"
 tail -1 "$HEADROOM_LOG" | jq -e '.ts and .event == "UserPromptSubmit" and .session_id == "s9" and .project == "app" and .prompt == "hi"' >/dev/null &&
   echo "PASS log line: $(tail -1 "$HEADROOM_LOG")" || { echo "FAIL log line"; fail=1; }
 printf 'not json' | bash "$here/headroom.sh" && echo "PASS bad input -> exit 0, silent" || { echo "FAIL bad input"; fail=1; }
+# the pane: the tour on its simulated project, end to end (claude plugin test)
+if command -v claude >/dev/null 2>&1; then
+  claude plugin test "$here/.." | grep -E "^\((pass|fail)\)|^  (Expected|Received)" | sed "s/^(pass)/PASS/; s/^(fail)/FAIL/"
+  [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
+else
+  echo "SKIP pane tests: claude not on PATH"
+fi
 exit $fail
