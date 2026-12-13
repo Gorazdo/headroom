@@ -1,0 +1,10 @@
+{
+  "name": "headroom",
+  "description": "Working-memory companion — remembers where you stopped, offers the first easy step back in, structured reports",
+  "version": "0.1.0",
+  "author": {
+    "name": "gorazdo"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/gorazdo/headroom"
+}
