@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The visual loop: drives a real `claude --plugin-dir <repo>` in tmux, walks the tour and
 # every pane state, and writes PNGs to shots/ (gitignored). One command: bash scripts/shots.sh
-# Fails if the first run does not show the tour, or a state never appears.
+# Fails if the first run does not show the tour, a state never appears, or the keys do not
+# walk the pane: ↓ must move the ring row by row, Enter must act, Esc must hand the keys back.
 # Needs tmux, claude, pnpm (playwright-core in devDependencies; Chromium from the Playwright cache).
 # Never touches your real data: HEADROOM_DIR points at shots/.data-*. No model is called.
 set -u
@@ -75,6 +76,19 @@ run() { # <label> <columns> <rows> [theme]
   log_at 240
   plan draft 0 && until_shows 'proposes 7 steps' && shot "$tag-06-draft"
   plan accepted 3 && until_shows 'open :10150 and press Save' && shot "$tag-07-step"
+  # keyboard only: /headroom gives the pane the keys, ring on the first row; ↓ ↓ Enter ticks step 4
+  tm send-keys -t s -l '/headroom'; nap 0.3; tm send-keys -t s Enter
+  until_shows '› Start' && until_shows '↑↓ move · Enter acts' && shot "$tag-07a-keys-open"
+  tm send-keys -t s Down
+  until_shows '› Skip to the next step' && shot "$tag-07b-keys-down"
+  tm send-keys -t s Down
+  until_shows '› Mark it done ✓' && shot "$tag-07c-keys-down-down"
+  tm send-keys -t s Enter
+  until_shows '4/7' && until_shows '› Start' && shot "$tag-07d-keys-enter"
+  [ "$(jq '[.steps[] | select(.done)] | length' "$data/ladders/headroom.json")" = 4 ] || { echo "FAIL Enter on 'Mark it done' did not tick step 4"; fail=1; }
+  tm send-keys -t s Escape
+  until_shows 'ctrl+x tab: into the pane' && shot "$tag-07e-keys-esc"
+  tm capture-pane -p -t s | grep -qF '› ' && { echo "FAIL the ring still shows after Esc"; fail=1; }
   plan accepted 3 4 && until_shows 'Step 4 looks done' && shot "$tag-08-confirm"
   plan accepted 5 && until_shows 'Enough for today' && shot "$tag-09-enough"
   plan accepted 3 && log_at $((3 * 3600 + 600)) && until_shows 'Welcome back' && shot "$tag-10-back-3h"

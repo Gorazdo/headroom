@@ -18,34 +18,43 @@ A Claude Code plugin that gives back working-memory headroom. It remembers where
 
 ## The side pane (0.2)
 
-A pane beside the chat, one column, that costs zero tokens: it reads the activity log and the plan file every 2 seconds and never calls a model.
+**Keys, in five lines.**
+1. The pane is one column of rows; its actions stand one per row, the main one first, its key on the right.
+2. `/headroom` opens it with the keys and the ring (`›`, accent ground) on the first row; opened by itself it leaves the keys at your prompt.
+3. Inside: ↑ ↓ move the ring row by row, Enter does the row, `ctrl+g` does the first row from anywhere.
+4. `Esc` hands the keys back to the prompt; `ctrl+x tab` takes you back into the pane.
+5. The dim line under the actions always says which of these applies right now.
+
+A pane beside the chat that costs zero tokens: it reads the activity log and the plan file every 2 seconds and never calls a model.
 
 ```
 headroom · neurofolio
-──────────────────────────────────────────
-
+─────────────────────────────────────────
 ▶ open :10150 and press Save
 Check saving
-
- ^G Start  ▕other step▏ ▕✓▏
 A look step: it changes nothing.
 
-██████████████░░░░░░░░░░░░░░░░░░░░    3/7
+› Start                               ^G
+  Skip to the next step
+  Mark it done ✓
+↑↓ move · Enter acts · Esc: to the prompt
+
+██████████████░░░░░░░░░░░░░░░░░░░    3/7
 to “enough”: 2 more
 
-✓ Map the tickets                        ●
-▶ Check saving                           ●
-· Snapshots 320/768/1024                 ○
+✓ Map the tickets                       ●
+▶ Check saving                          ●
+· Snapshots 320/768/1024                ○
 ● must today   ○ if energy
 
 stopped at
 “fix the save in writer”
 ```
 
-The pane uses Claude Code theme keys only (`planMode` teal as its accent, `inactive`, `success`, `inverseText`), so it follows your theme, dark or light. The API has no way to read the chat accent colour itself. Every slot keeps its rows (the plan list always takes 7), so the pane does not jump when its state changes.
+The pane uses Claude Code theme keys only (`planMode` teal as its accent, `inactive`, `success`, `inverseText`), so it follows your theme, dark or light. The API has no way to read the chat accent colour itself. A part is drawn only when it has something to say (no empty bar, no blank plan rows), so nothing leaves a gap.
 
-- **One key: `ctrl+g`** from the prompt (or click the filled button) does the main thing of whatever the pane shows: break the work into steps, accept the draft plan, confirm a proposed tick, or start the current step. A `look` step starts at once; a `do` step lands in the prompt as a draft and you press Enter. headroom takes `ctrl+g` from Claude Code’s "open in editor". (0.2.0 used `ctrl+x h`, but a chord never reaches a plugin’s key hook, so it did nothing.)
-- **The plan is the agent's to write, yours to tick.** No plan: the key sends a ready prompt asking for 3–7 steps. The agent writes a draft to `<data dir>/ladders/<project>.json`; you accept with the key. When the agent thinks a step is done it sets `maybeDone`, and the pane asks "confirm ✓?": one key. Your own ✓ button stays. Schema: `types/index.d.ts` and the output style.
+- **One key: `ctrl+g`** from the prompt or inside the pane (or Enter on the first row) does the main thing of whatever the pane shows: break the work into steps, accept the draft plan, confirm a proposed tick, or start the current step. A `look` step starts at once; a `do` step lands in the prompt as a draft and you press Enter. headroom takes `ctrl+g` from Claude Code’s "open in editor". (0.2.0 used `ctrl+x h`, but a chord never reaches a plugin’s key hook, so it did nothing.)
+- **The plan is the agent's to write, yours to tick.** No plan: the key sends a ready prompt asking for 3–7 steps. The agent writes a draft to `<data dir>/ladders/<project>.json`; you accept with the key. When the agent thinks a step is done it sets `maybeDone`, and the pane asks "confirm ✓?": one key. Your own "Mark it done ✓" row stays. Schema: `types/index.d.ts` and the output style.
 - **Coming back.** The gap is the time since this project's last prompt or reply in the activity log. Under 20 min nothing changes; 20 min to 3 h puts where you stopped on top; 3 h to 2 days opens with what is done and a "show what already works" look step; over 2 days offers three choices: check the plan, continue as is, not today.
 - **Toasts** only answer what you did: `✓ 4/7`, "plan accepted". Nothing fires on a timer.
 - **`/headroom`** opens the pane (it opens by itself in windows of 144 columns or more). `/headroom tour` replays the tour, `/headroom skip` ends it.
@@ -53,7 +62,7 @@ The pane uses Claude Code theme keys only (`planMode` teal as its accent, `inact
 
 ### The tour
 
-On first run (or `/headroom tour`) the pane runs a four-step tour on a practice project held in memory: the draft plan, a look step, a proposed tick, coming back after 3 h. `ctrl+g` moves on; nothing is sent to the model and nothing is written, except the first-run flag `<data dir>/toured` when it ends. `/headroom skip` (or the skip line) ends it. 0.2.0 sent the tour’s step to the agent as a real prompt, which named the session after it and seeded your real plan; that is gone.
+On first run (or `/headroom tour`) the pane runs a four-step tour on a practice project held in memory: the draft plan, a look step, a proposed tick, coming back after 3 h. `ctrl+g` moves on; nothing is sent to the model and nothing is written, except the first-run flag `<data dir>/toured` when it ends. `/headroom skip` (or the "Skip the tour" row) ends it. 0.2.0 sent the tour’s step to the agent as a real prompt, which named the session after it and seeded your real plan; that is gone.
 
 ## Install
 
@@ -88,7 +97,7 @@ It pipes fake hook JSON into the script against a temp log (`HEADROOM_LOG`) with
 bash scripts/shots.sh
 ```
 
-Drives a real `claude --plugin-dir .` in tmux (a private socket, `HEADROOM_DIR` in `shots/`, no model call), walks the tour with `ctrl+g` and every pane state (no plan, draft, step, confirm, enough, back after 3 h, long away), in a 110-column window, a 200-column one and the light theme, and writes PNGs to `shots/` (`*-pane.png` is the pane alone). It fails if the first run does not show the tour, if the tour writes a plan, or if a state never appears. Needs tmux and `pnpm install` (playwright-core, Chromium from the Playwright cache).
+Drives a real `claude --plugin-dir .` in tmux (a private socket, `HEADROOM_DIR` in `shots/`, no model call), walks the tour with `ctrl+g` and every pane state (no plan, draft, step, confirm, enough, back after 3 h, long away), in a 110-column window, a 200-column one and the light theme, and writes PNGs to `shots/` (`*-pane.png` is the pane alone). Then it drives the pane by keys alone: `/headroom`, ↓, ↓, Enter, Esc, a frame after each (`*-07a` … `*-07e`). It fails if the first run does not show the tour, if the tour writes a plan, if a state never appears, if ↓ does not move the ring row by row, if Enter on "Mark it done ✓" does not tick the step, or if Esc does not hand the keys back. Needs tmux and `pnpm install` (playwright-core, Chromium from the Playwright cache).
 
 ## Later (v2)
 

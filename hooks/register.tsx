@@ -28,6 +28,18 @@ const view = atom(
   { shape: 'view-2' },
 )
 
+// which action row holds the pane's ring, as ui.focus last reported it
+const focused = atom({ plugin: 'headroom', key: 'focused' } as const, null as string | null)
+// the action rows in drawing order, for up/down; the render writes it
+let rowKeys: string[] = []
+
+// move the ring and record where it went (a ring the plugin moves is not always echoed to ui.focus)
+const ringTo = ($: EngineInterface, key: string) =>
+  $.ui.focus({ requestId: PANE, key }).then(
+    () => update($, focused, () => key),
+    () => {},
+  )
+
 const planPath = (v: View) => `${v.dir}/ladders/${v.project.replace(/[^\w.-]/g, '_')}.json`
 const touredPath = (v: View) => `${v.dir}/toured`
 const fmtGap = (ms: number) =>
@@ -270,13 +282,34 @@ export const register: Register = on => {
       await endTour($, 'Tour skipped. /headroom tour runs it again.')
       return { text: 'headroom: tour skipped' }
     }
-    await $.ui.open({ id: PANE, title: 'headroom', columns: COLUMNS })
-    return { text: `headroom: pane open · main key ${KEY}` }
+    // asked for: the pane takes the keys, the ring on the first row, so Enter does it at once
+    await $.ui.open({ id: PANE, title: 'headroom', columns: COLUMNS, focus: true })
+    return { text: `headroom: pane open · ↑↓ move, Enter acts, Esc back to the prompt · ${KEY} from the prompt` }
   })
 
-  // the main key from the prompt; answered at once (a key hook has 50 ms), the work runs after
+  // the main key, from the prompt and from inside the pane; answered at once (a key hook has 50 ms), the work runs after
   on('ui.key', { component: 'Prompt', key: 'g', ctrl: true }, $ => {
     void mainAction($).catch(err => $.ui.log(`headroom: ${err}`, { to: 'debug' }))
+    return {}
+  })
+  on('ui.key', { component: 'Pane', requestId: PANE, key: 'g', ctrl: true }, $ => {
+    void mainAction($).catch(err => $.ui.log(`headroom: ${err}`, { to: 'debug' }))
+    return {}
+  })
+
+  // the ring: remember which row holds it, so the row draws its own accent and › marker
+  on('ui.focus', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const result = await next(e)
+    await update($, focused, () => e.element ?? null)
+    return result
+  })
+
+  // up/down walk the action rows (and only them): one column, one axis
+  on('ui.key', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    if ((e.key !== 'up' && e.key !== 'down') || e.ctrl || e.meta || e.shift || !rowKeys.length) return next(e)
+    const at = rowKeys.indexOf((await read($, focused)) ?? '')
+    const to = rowKeys[Math.min(rowKeys.length - 1, Math.max(0, at < 0 ? 0 : at + (e.key === 'down' ? 1 : -1)))]
+    if (to) void ringTo($, to)
     return {}
   })
 
@@ -296,29 +329,42 @@ export const register: Register = on => {
     const blank = () => <Text> </Text>
     const noop = () => $.ui.toast(`In the tour only ${KEYCAP} moves on.`)
 
-    // buttons: the main one a filled accent chip, the others outlined by thin rules
-    const main = (label: string) => (
-      <Button key="main" plain label={label} onPress={() => mainAction($, press(label))}>
-        <Text backgroundColor={ACCENT} color="inverseText" bold>{` ${KEYCAP} ${label} `}</Text>
-      </Button>
-    )
-    const other = (key: string, label: string, onPress: () => unknown) => (
-      <Button key={key} plain label={label} onPress={inTour ? noop : onPress}>
-        <Text color={MUTED}>▕</Text>
-        {label}
-        <Text color={MUTED}>▏</Text>
-      </Button>
-    )
+    // actions: one per row, primary first. Up/down walk them, Enter presses, ^G fires the first.
+    // The row holding the ring gets a › marker and accent text, which the terminal's focus inverts
+    // into an accent ground (a background of our own would be inverted to black). Secondaries are muted.
+    const ring = e.props.isFocused ? await read($, focused) : null
+    // once a row has acted the ring goes back to the first row, so a second Enter never repeats a tick
+    // (after the press settles: the engine puts the ring back on the pressed row as the press ends)
+    const act = async (onPress: () => unknown) => {
+      await onPress()
+      $.clock.after(50, () => void ringTo($, 'main'))
+    }
+    const drawn: string[] = []
+    const row = (key: string, label: string, onPress: () => unknown, opts: { primary?: boolean; hint?: string } = {}) => {
+      drawn.push(key)
+      const isOn = ring === key
+      const hint = opts.hint ?? ''
+      const text = `${isOn ? '›' : ' '} ${pad(label, W - 4 - hint.length)} ${hint} `
+      return (
+        <Button key={key} plain label={label} autoFocus={opts.primary ? true : undefined} onPress={opts.primary ? onPress : () => act(onPress)}>
+          <Text color={isOn || opts.primary ? ACCENT : MUTED} bold={isOn || opts.primary}>
+            {text}
+          </Text>
+        </Button>
+      )
+    }
+    const main = (label: string) => row('main', label, () => mainAction($, press(label)), { primary: true, hint: KEYCAP })
+    const other = (key: string, label: string, onPress: () => unknown) => row(key, label, inTour ? noop : onPress)
 
-    // ---- the focus slot: 4 rows in every mode (title, detail, buttons, hint) ----
     let title = ''
     let titleColor: string = ACCENT
     let detail = ''
     let hint = ''
-    let buttons = [main('Break into steps')]
+    let buttons: ReturnType<typeof row>[] = []
     if (mode === 'empty') {
       title = 'No plan yet.'
       detail = 'The agent breaks the work into 3–7 steps.'
+      buttons = [main('Break into steps')]
     } else if (mode === 'alldone') {
       title = `All ${steps.length} steps done ✓`
       titleColor = 'success'
@@ -330,20 +376,20 @@ export const register: Register = on => {
         await $.fs.remove(planPath(v)).catch(() => {})
         await load($)
       }
-      buttons = [main('Accept'), other('fix', 'fix in chat', () => $.prompt.fill({ text: 'Fix the plan: ' })), other('drop', 'not needed', drop)]
+      buttons = [main('Accept'), other('fix', 'Change it in chat', () => $.prompt.fill({ text: 'Fix the plan: ' })), other('drop', 'Drop the plan', drop)]
     } else if (mode === 'confirm') {
       title = `Step ${asked + 1} looks done`
       detail = steps[asked]?.t ?? ''
       hint = 'The agent proposes, you tick.'
       const notYet = () => v.plan && writePlan($, v, { ...v.plan, steps: steps.map((s, k) => (k === asked ? { ...s, maybeDone: false } : s)) })
-      buttons = [main('Yes, done ✓'), other('notyet', 'not yet', notYet)]
+      buttons = [main('Yes, done ✓'), other('notyet', 'Not yet', notYet)]
     } else if (mode === 'long') {
       title = 'Long time no see'
       detail = `Done ${done} of ${steps.length}. The plan may be stale.`
       buttons = [
         main('Check the plan'),
-        other('resume', 'as is', () => update($, view, old => ({ ...old, isResumed: true }))),
-        other('pause', 'not today', () => v.plan && writePlan($, v, { ...v.plan, status: 'paused' })),
+        other('resume', 'Continue as is', () => update($, view, old => ({ ...old, isResumed: true }))),
+        other('pause', 'Not today', () => v.plan && writePlan($, v, { ...v.plan, status: 'paused' })),
       ]
     } else if (mode === 'paused') {
       title = 'Paused.'
@@ -354,12 +400,12 @@ export const register: Register = on => {
       title = `Welcome back · ${fmtGap(v.gapMs ?? 0)}`
       detail = done ? `Done: ${doneList(v).join(', ')}` : 'Nothing done yet. That is fine.'
       hint = 'A look step: it changes nothing.'
-      buttons = [main('Show what works'), other('straight', `to step ${v.cursor + 1}`, () => update($, view, old => ({ ...old, isResumed: true })))]
+      buttons = [main('Show what works'), other('straight', `Straight to step ${v.cursor + 1}`, () => update($, view, old => ({ ...old, isResumed: true })))]
     } else if (enough) {
       title = 'Enough for today ✓'
       titleColor = 'success'
       detail = `If you have energy: ${cur?.t ?? ''}`
-      buttons = [main('Start'), other('stop', 'that’s it', () => v.plan && writePlan($, v, { ...v.plan, status: 'paused' }))]
+      buttons = [main('Start'), other('stop', 'That’s it for today', () => v.plan && writePlan($, v, { ...v.plan, status: 'paused' }))]
     } else {
       title = `▶ ${cur?.first ?? ''}`
       detail = cur?.t ?? ''
@@ -367,22 +413,21 @@ export const register: Register = on => {
       hint = isAway ? `Away ${fmtGap(v.gapMs ?? 0)}. Where you stopped is below.` : v.running === v.cursor ? 'Sent. Press again to resend.' : cur?.kind === 'look' ? 'A look step: it changes nothing.' : 'A do step: it lands in your prompt.'
       buttons = [
         main(v.running === v.cursor ? 'Again' : 'Start'),
-        other('other', 'other step', () => update($, view, old => ({ ...old, cursor: fixCursor(old.plan, old.cursor + 1) }))),
-        other('tick', '✓', () => tick($, v.cursor)),
+        other('other', 'Skip to the next step', () => update($, view, old => ({ ...old, cursor: fixCursor(old.plan, old.cursor + 1) }))),
+        other('tick', 'Mark it done ✓', () => tick($, v.cursor)),
       ]
     }
 
-    // ---- progress: 2 rows, blank without a plan ----
+    // ---- progress, the plan, where you stopped: each drawn only when it has something to say ----
     const barW = Math.max(8, W - 8)
     const full = steps.length ? Math.round((done / steps.length) * barW) : 0
     const left = steps.filter(s => s.base && !s.done).length
     const hasBar = steps.length > 0 && mode !== 'draft'
     const caption = !hasBar ? '' : enough ? 'the day’s minimum is done' : left ? `to “enough”: ${left} more` : ''
+    if (inTour) buttons.push(row('skip', 'Skip the tour', () => endTour($, 'Tour skipped. /headroom tour runs it again.')))
 
-    // ---- the plan: 7 rows, marks ✓ ▶ · (draft: numbers), ● must today / ○ if energy ----
-    const list = Array.from({ length: LIST_ROWS }, (_, i) => {
-      const s = steps[i]
-      if (!s) return blank()
+    // marks ✓ ▶ · (draft: numbers), ● must today / ○ if energy
+    const list = steps.map((s, i) => {
       const isCur = mode !== 'draft' && i === v.cursor
       const mark = mode === 'draft' ? `${i + 1}` : s.done ? '✓' : isCur ? '▶' : '·'
       return (
@@ -392,6 +437,11 @@ export const register: Register = on => {
         </Text>
       )
     })
+    rowKeys = drawn
+    // the row holding the ring went away (its press changed the mode): put the ring on the first row
+    if (e.props.isFocused && drawn.length && !drawn.includes(ring ?? '')) void ringTo($, drawn[0] ?? 'main')
+    // how to drive it by keys, under the rows it drives; one row either way
+    const keys = e.props.isFocused ? '↑↓ move · Enter acts · Esc: to the prompt' : `ctrl+x tab: into the pane · ${KEYCAP}: row 1`
 
     return (
       <Box flexDirection="column">
@@ -410,21 +460,15 @@ export const register: Register = on => {
               </Text>
             ))
           : null}
-        {inTour ? (
-          <Button key="skip" plain label="skip tour" onPress={() => endTour($, 'Tour skipped. /headroom tour runs it again.')}>
-            <Text dimColor>{'skip: /headroom skip'}</Text>
-          </Button>
-        ) : null}
-        {blank()}
+        {inTour ? blank() : null}
         <Text color={titleColor} bold>
           {clip(title, W) || ' '}
         </Text>
-        <Text>{clip(detail, W) || ' '}</Text>
+        {detail ? <Text>{clip(detail, W)}</Text> : null}
+        {hint ? <Text dimColor>{clip(hint, W)}</Text> : null}
         {blank()}
-        <Box flexDirection="row" gap={1}>
-          {buttons}
-        </Box>
-        <Text dimColor>{clip(hint, W) || ' '}</Text>
+        {buttons}
+        <Text dimColor>{clip(keys, W)}</Text>
         {blank()}
         {hasBar ? (
           <Text>
@@ -432,16 +476,14 @@ export const register: Register = on => {
             <Text color={MUTED}>{'░'.repeat(barW - full)}</Text>
             {`${done}/${steps.length}`.padStart(8)}
           </Text>
-        ) : (
-          blank()
-        )}
-        <Text dimColor>{caption || ' '}</Text>
-        {blank()}
+        ) : null}
+        {caption ? <Text dimColor>{caption}</Text> : null}
+        {hasBar ? blank() : null}
         {list}
-        <Text dimColor>{steps.length ? '● must today   ○ if energy' : ' '}</Text>
-        {blank()}
-        <Text dimColor>{v.lastPrompt ? 'stopped at' : ' '}</Text>
-        <Text>{v.lastPrompt ? `“${clip(v.lastPrompt, W - 2)}”` : ' '}</Text>
+        {steps.length ? <Text dimColor>● must today   ○ if energy</Text> : null}
+        {steps.length ? blank() : null}
+        {v.lastPrompt ? <Text dimColor>stopped at</Text> : null}
+        {v.lastPrompt ? <Text>{`“${clip(v.lastPrompt, W - 2)}”`}</Text> : null}
       </Box>
     )
   })

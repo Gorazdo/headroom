@@ -23,6 +23,6 @@ export type View = {
 
 declare module 'claude-code' {
   interface PluginState {
-    headroom: { view: Shaped<View> }
+    headroom: { view: Shaped<View>; focused: string | null }
   }
 }

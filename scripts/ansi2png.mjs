@@ -79,21 +79,24 @@ for (const file of readdirSync(dir).filter(f => f.endsWith('.ansi')).sort()) {
   await page.setViewportSize({ width: Math.ceil(cols * 8.5) + 40, height: lines.length * 19 + 40 })
   const pre = page.locator('pre')
   await pre.screenshot({ path: `${dir}/${name}.png` })
-  // the pane: from the column of its "headroom ·" header to the right edge
+  // the pane: from the column of its "headroom ·" header to the right edge, cut as text (each line's
+  // SGR codes kept, the cells left of it dropped), so a wide glyph in the chat cannot shift a row
   const plain = lines.map(l => l.replace(/\x1b\[[0-9;:]*m/g, ''))
   const col = Math.min(...plain.map(l => l.indexOf('headroom · ')).filter(i => i > 0))
   if (Number.isFinite(col)) {
-    const box = await pre.boundingBox()
-    const cw = await page.evaluate(() => {
-      const s = document.createElement('span')
-      s.textContent = 'x'.repeat(100)
-      document.querySelector('pre').appendChild(s)
-      const w = s.getBoundingClientRect().width / 100
-      s.remove()
-      return w
-    })
-    const x = box.x + 12 + (col - 1) * cw
-    await page.screenshot({ path: `${dir}/${name}-pane.png`, clip: { x, y: box.y, width: box.x + box.width - x, height: box.height } })
+    const cut = l => {
+      let seen = 0
+      return l.split(/(\x1b\[[0-9;:]*m)/).map(part => {
+        if (part.startsWith('\x1b')) return part
+        const chars = [...part]
+        const drop = Math.max(0, Math.min(chars.length, col - 1 - seen))
+        seen += chars.length
+        return chars.slice(drop).join('')
+      }).join('')
+    }
+    const st2 = {}
+    await page.setContent(`<style>body{margin:0;background:${BG}}pre{margin:0;padding:12px;font:14px/1.3 Menlo,monospace;color:${FG};white-space:pre;width:max-content}div{height:1.3em}</style><pre>${lines.map(l => `<div>${line(cut(l), st2)}</div>`).join('')}</pre>`)
+    await page.locator('pre').screenshot({ path: `${dir}/${name}-pane.png` })
   }
   console.log(`${dir}/${name}.png`)
 }
