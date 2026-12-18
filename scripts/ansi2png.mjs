@@ -81,11 +81,11 @@ for (const file of readdirSync(dir).filter(f => f.endsWith('.ansi')).sort()) {
   await page.setViewportSize({ width: Math.ceil(cols * 8.5) + 40, height: lines.length * 19 + 40 })
   const pre = page.locator('pre')
   await pre.screenshot({ path: `${dir}/${name}.png` })
-  // the pane: from the column of its "headroom ·" header to the right edge, cut as text (each line's
+  // the pane: from the column of its frame to the right edge, cut as text (each line's
   // SGR codes kept, the cells left of it dropped), so a wide glyph in the chat cannot shift a row
   const plain = lines.map(l => l.replace(/\x1b\[[0-9;:]*m/g, ''))
-  // the pane header sits right after the dock border; a toast or a list row can read "headroom" too
-  const col = Math.max(...plain.map(l => l.search(/│headroom {2,}\S/) + 1).filter(i => i > 0))
+  // the pane's frame (0.4) starts right after the dock border: its top-left corner; a toast or a list row can read "headroom" too
+  const col = Math.max(...plain.map(l => l.search(/│╭─{10,}/) + 1).filter(i => i > 0))
   if (Number.isFinite(col)) {
     const cut = l => {
       let seen = 0

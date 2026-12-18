@@ -10,6 +10,7 @@ You run as a background session in the headroom data folder (your working direct
 
 - `activity.jsonl`: one JSON line per event from every Claude Code session on this machine (`ts`, `event`, `session_id`, `cwd`, `project`, `prompt` or `stop`, the first 120 characters). Lines whose `cwd` is this folder are your own: skip them.
 - `ladders/<project>.json`: one plan per project (`title`, `status`, `steps[]` with `t`, `first`, `kind`, `done`, `doneAt`, `parked`, `maybeDone`). `ladders/_onboarding.json` is headroom's own onboarding plan.
+- `waiting.json`: what waits on the owner, each with a recommended answer (`title`, `why`, `rec`, `send`). `parked.json`: stray thoughts the owner parked, newest first. `handoff/<project>.json`: the last "you left off / next time" note per project.
 - `claude agents --json`: the open chats, with `name`, `state` (background: `blocked` means it waits on the owner) or `status` (interactive).
 
 Rules:

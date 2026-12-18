@@ -29,6 +29,19 @@ export type Stats = {
   parked: number | null
   week: number[] // prompts a day, the last 7 days, today last
 }
+// waiting.json in the data dir, written by the agent: things blocked on the owner, each with a recommended answer
+export type Waiting = {
+  id: string
+  title: string // what waits, a few words
+  why?: string // what it is, one line
+  rec: string // the recommended answer, short
+  send?: string // the prompt sent when the owner accepts; default: the title and the recommendation
+  isSession?: boolean // a blocked background chat from `claude agents --json`, not from the file
+}
+// parked.json in the data dir: stray thoughts, newest first, parked without a prompt
+export type Parked = { text: string; at: string; project?: string }
+// handoff/<project>.json, written by the handoff tool before the agent stops
+export type Handoff = { leftOff: string; next: string; at: string; ageMs?: number } // ageMs: the pane adds it on reading
 export type Screen = 'onb' | 'plan' | 'today' | 'chat'
 export type View = {
   dir: string // the data dir: HEADROOM_DIR, else ~/.claude/headroom
@@ -47,6 +60,11 @@ export type View = {
   isResumed: boolean // "continue as is" after a long gap
   screen: Screen | null // null: onboarding until there is a plan here, then the plan
   explain: number // 0, or 1..4 while "how it works" runs
+  waiting: Waiting[] // from waiting.json; blocked sessions are added from chats when drawn
+  parked: Parked[]
+  handoff: Handoff | null
+  card: string | null // the id of the waiting item whose card is open
+  fb: string // the one reserved feedback line
 }
 
 declare module 'claude-code' {

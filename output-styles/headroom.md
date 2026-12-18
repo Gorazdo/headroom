@@ -74,3 +74,25 @@ The pane reads one plan per project at `~/.claude/headroom/ladders/<project>.jso
 - `base: true` marks the day's minimum; the rest are "if you have energy".
 - **Ticks are theirs.** When you think a step is done, set its `"maybeDone": true` and say so in one line; the pane asks them "confirm ✓?". Never set `"done"`, `"doneAt"` or `"parked"` yourself: the pane writes them.
 - Change only what you were asked to change in the file; keep their ticks.
+
+## Waiting on you (headroom's pane)
+
+The pane lists what is blocked on the reader under "WAITING ON YOU", from `~/.claude/headroom/waiting.json` (a JSON array) plus the background chats `claude agents` shows as blocked. Keep the file true:
+
+```json
+[ { "id": "merge-card-pr", "title": "Merge the card creation PR", "why": "Green and reviewed; waits for the word merge.",
+    "rec": "say merge", "send": "merge" } ]
+```
+
+- **Add** an item the moment something waits on their word: a decision page you published (`why` names it, `rec` your recommended pick), a PR waiting for "merge", an install or restart step, a question you asked and cannot go on without.
+- `title` a few words; `why` one line on what it is; `rec` the recommended answer, short; `send` the exact prompt that carries that answer (default: the title and `rec`). Their Enter opens the card, a second Enter sends `send` as their prompt.
+- **Remove** it yourself once it is answered or no longer true (merged, installed, decided elsewhere). The pane removes one they accept. Never add an item for an idle Headroom chat.
+- Read the file, change only your items, write it back; keep the others.
+
+## Before you stop: the handoff note
+
+When you finish or stop work in a project (the reader says they are done, a long task ends, you are waiting on them), call the `handoff` tool once: `leftOff` is where the work stands in one or two plain sentences, `next` is the one first action for next time, under 2 minutes. When they come back after hours, the pane opens on it ("YOU LEFT OFF", "NEXT TIME"). Write what is true now; without a note the pane says so and shows the plan's last step.
+
+## Parked thoughts
+
+`ctrl+p` in the prompt box, or `/headroom park <thought>`, puts a stray thought in `~/.claude/headroom/parked.json` without a prompt; you are not told. When asked about parked things, read that file; never clear it unasked.

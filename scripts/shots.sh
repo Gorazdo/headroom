@@ -4,6 +4,8 @@
 # The full run: the first frame (found on the marketplace, installed), "how it works" by keys, onboarding ticked by real events
 # (a plan file written, a step ticked by keys, a return after a 15-min break, the Headroom chat
 # started), Today, the Headroom chat row and the ← list showing it, back after 3 h, a normal plan.
+# Then 0.4 with the model unreachable: the waiting section, a card opened by Enter and closed by Esc, one
+# accepted by a second Enter, a draft parked by ctrl+p and by /headroom park, the return card with a handoff note.
 # Then the first frame in the light theme.
 # Fails if the first frame lacks the onboarding plan, if its marketplace wording is wrong, if an event
 # does not tick its step, or if ↓ / Enter / Esc do not walk the pane.
@@ -64,11 +66,11 @@ plan() {
 # give the pane the keys (ring on row 1), then ↓ until the ring is on the row that reads $1
 keys_on() {
   tm send-keys -t s -l '/headroom'; nap 0.3; tm send-keys -t s Enter
-  until_shows '↑↓ move · Enter acts' || return 1
+  until_shows "↑↓ move · ↵ act" || return 1
   nap 0.6
   # one ↓ at a time, each waited out: a ↓ sent before the last one is drawn overshoots
   for _ in $(seq 9); do
-    tm capture-pane -p -t s | grep -qE -- "›$1" && return 0
+    tm capture-pane -p -t s | grep -qE -- "› ?$1" && return 0
     local before
     before=$(tm capture-pane -p -t s)
     tm send-keys -t s Down
@@ -80,13 +82,28 @@ keys_on() {
   return 1
 }
 
+# the pane's `claude agents --json` goes through this wrapper: this run's own sessions (cwd = the data dir)
+# plus one fixture chat blocked on you, so no real session of the owner's shows in a shot. Anything else
+# is the real claude.
+real=$(command -v claude)
+mkdir -p "$out/.bin"
+cat >"$out/.bin/claude" <<'WRAP'
+#!/usr/bin/env bash
+if [ "${1:-} ${2:-}" = "agents --json" ]; then
+  "$REAL_CLAUDE" agents --json | jq -c --arg d "$HEADROOM_DIR" '[.[] | select(.cwd == $d)] + [{id: "f00d", name: "e2e fixer", kind: "background", state: "blocked", cwd: "/w/app"}]'
+  exit 0
+fi
+exec "$REAL_CLAUDE" "$@"
+WRAP
+chmod +x "$out/.bin/claude"
+
 prep() { data="$out/.data-$1"; rm -rf "$data" && mkdir -p "$data/ladders"; }
-start() { # <columns> <rows> [theme]
+start() { # <columns> <rows> [theme] [dead: the model unreachable, so a sent prompt costs nothing]
   tm kill-server 2>/dev/null
   printf "set -g default-terminal tmux-256color\nset -as terminal-features ',*:RGB'\n" >"$out/.tmux.conf"
   # HEADROOM_INSTALLED: the install record is a fixture here, so the real one is never read
   tm -f "$out/.tmux.conf" new-session -d -s s -x "$1" -y "$2" -c "$repo" \
-    "env COLORTERM=truecolor HEADROOM_DIR='$data' HEADROOM_LOG='$data/activity.jsonl' HEADROOM_INSTALLED='$data/installed.json' claude --plugin-dir '$repo' ${3:+--settings '{\"theme\":\"$3\"}'}"
+    "env COLORTERM=truecolor PATH='$out/.bin:$PATH' REAL_CLAUDE='$real' HEADROOM_DIR='$data' HEADROOM_LOG='$data/activity.jsonl' HEADROOM_INSTALLED='$data/installed.json' ${4:+ANTHROPIC_BASE_URL=http://127.0.0.1:9} claude --plugin-dir '$repo' ${3:+--settings '{\"theme\":\"$3\"}'}"
 }
 seat() {
   # a folder Claude Code has not seen asks for trust first
@@ -109,7 +126,7 @@ first_frame() {
   for _ in $(seq 20); do [ -s "$data/ladders/_onboarding.json" ] && break; nap 0.25; done
   jq -e '(.steps | length) == 7 and ([.steps[] | .done // false] == [true, true, false, false, false, false, false])' "$data/ladders/_onboarding.json" >/dev/null ||
     { echo "FAIL first frame: no onboarding plan with steps 1–2 ticked"; fail=1; }
-  until_shows '▶ Get to know headroom' && until_shows 'Onboarding 2/7'
+  until_shows "● Get to know headroom" && until_shows "Onboarding 2/7"
 }
 
 # ---- the full run: by keys and real events ----
@@ -142,7 +159,7 @@ jq -e '.steps[0].doneAt' "$data/ladders/headroom.json" >/dev/null || { echo "FAI
 ticked 4 'a step of yours ticked'
 # Esc hands the keys back
 tm send-keys -t s Escape
-until_shows 'ctrl+x tab: into the pane' && shot 05b-keys-esc
+until_shows "ctrl+x tab: pane" && shot 05b-keys-esc
 tm capture-pane -p -t s | grep -qF '› ' && { echo "FAIL the ring still shows after Esc"; fail=1; }
 # step 6: a return after a 15-min break, as the log records it
 {
@@ -179,10 +196,61 @@ for id in "${chat_ids[@]}"; do claude stop "$id" >/dev/null; claude rm "$id" >/d
 # back after 3 h: what is done, then a look step
 plan accepted 3 && log_at $((3 * 3600 + 600))
 keys_on "[●○] My plan" && tm send-keys -t s Enter
-until_shows 'Welcome back' && shot 11-back-3h
+until_shows "YOU LEFT OFF" && until_shows "No handoff note was written" && shot 11-back-3h
 # a normal plan, mid-way
 log_at 240
 until_shows '▶ open :10150 and press Save' && shot 12-plan
+tm kill-server
+
+# ---- 0.4: waiting on you, park it, the return card ----
+# The model is unreachable here (start ... dead): accepting a waiting item sends a real prompt, which
+# then fails to connect, so no tokens are spent. No session is started in this part.
+prep wait
+installed
+plan accepted 3 && log_at 240
+jq -n '[{id: "e2e", title: "e2e + headless: 6 questions", why: "A decision page waits on your picks.", rec: "take all recommended", send: "headroom: e2e + headless, take all recommended (6 questions)"},
+        {id: "pick", title: "Which of the five features stay?", why: "The prototype is published.", rec: "Waiting on you + Handoff note first"}]' >"$data/waiting.json"
+jq -n --arg t "$(iso 600)" '[{text: "drift nudge, ruled not now", at: $t}, {text: "day weather line", at: $t}, {text: "pause days", at: $t}]' >"$data/parked.json"
+start 110 50 '' dead
+for _ in $(seq 60); do
+  s=$(tm capture-pane -p -t s)
+  case "$s" in *"trust this folder"*) tm send-keys -t s Down Enter ;; *"WAITING ON YOU"*) break ;; esac
+  nap 0.25
+done
+# home: NOW, WAITING ON YOU (2 from the file + the blocked fixture chat), PLAN, PARKED
+until_shows "WAITING ON YOU · 3" && until_shows "◆ e2e fixer is blocked" && until_shows 'PARKED · 3' && shot 14-home-waiting
+# Enter on an item opens its card, nothing sent; Esc closes it, nothing sent
+keys_on '◆ e2e \+ headless' && tm send-keys -t s Enter
+until_shows 'take all recommended' && until_shows 'Accept the recommended' && shot 15-waiting-card
+tm send-keys -t s Escape
+until_shows "WAITING ON YOU · 3" && until_shows "PLAN ─"
+tm capture-pane -p -t s | grep -qF 'Accept the recommended' && { echo "FAIL Esc did not close the card"; fail=1; }
+[ "$(jq length "$data/waiting.json")" = 2 ] || { echo "FAIL Esc changed waiting.json"; fail=1; }
+# the second Enter accepts: the recommended answer goes out as the owner's prompt, the item leaves the file
+keys_on '◆ e2e \+ headless' && tm send-keys -t s Enter
+until_shows 'Accept the recommended' && tm send-keys -t s Enter
+until_shows '✓ accepted: take all recommended' && until_shows 'e2e + headless, take all recommended' && until_shows "WAITING ON YOU · 2" && shot 16-accepted
+jq -e 'map(.id) == ["pick"]' "$data/waiting.json" >/dev/null || { echo "FAIL accept did not take the item out of waiting.json"; fail=1; }
+# back to the prompt, stop the failing turn
+tm send-keys -t s Escape; nap 0.5; tm send-keys -t s Escape; nap 1
+# park it: ctrl+p takes the draft from the prompt box, sends nothing, keeps the step
+before=$(shasum "$data/ladders/headroom.json")
+tm send-keys -t s -l 'rename the Today strip?'; nap 0.5; tm send-keys -t s C-p
+until_shows '✓ parked · 4 kept · step unchanged' && until_shows 'PARKED · 4' && shot 17-parked
+[ "$(jq -r '.[0].text' "$data/parked.json")" = 'rename the Today strip?' ] || { echo "FAIL ctrl+p did not park the draft"; fail=1; }
+tm capture-pane -p -t s | grep -qF '❯ rename the Today strip?' && { echo "FAIL the draft stayed in the prompt box"; fail=1; }
+[ "$(shasum "$data/ladders/headroom.json")" = "$before" ] || { echo "FAIL parking changed the plan"; fail=1; }
+# /headroom park <thought> does the same from anywhere
+tm send-keys -t s -l '/headroom park see sessions on the other Mac'; nap 0.5; tm send-keys -t s Enter
+until_shows '✓ parked · 5 kept'
+# the return card: away 5 h, the agent's handoff note (as the handoff tool writes it)
+mkdir -p "$data/handoff"
+jq -n --arg t "$(iso 18000)" '{leftOff: "0.3.0 onboarding was building, the feature prototype was just published.", next: "Open the prototype and pick which features stay.", at: $t}' >"$data/handoff/headroom.json"
+log_at 18000
+until_shows 'YOU LEFT OFF' && until_shows 'NEXT TIME' && until_shows 'Open the prototype and pick which' && until_shows 'the note is 5 h 0 min old' && shot 18-return-card
+# Enter on the first row: everything waiting on you, the card gone
+keys_on ' Everything waiting on you' && tm send-keys -t s Enter
+until_shows "WAITING ON YOU · 2" && until_shows "NOW ─"
 tm kill-server
 
 # ---- the light theme: the pane uses theme keys only ----
