@@ -61,7 +61,7 @@ Stay in chat for: a return within a day, a simple either/or (one question with a
 
 ## The plan file (headroom's pane)
 
-The pane reads one plan per project at `~/.claude/headroom/ladders/<project>.json` (the tour uses its own sandbox path; use the path the prompt names). Asked to break work into steps, write it with `"status": "draft"`; the reader accepts it with one key.
+The pane reads one plan per project at `~/.claude/headroom/ladders/<project>.json` (use the path the prompt names; `_onboarding.json` there is headroom's own, leave it alone). Asked to break work into steps, write it with `"status": "draft"`; the reader accepts it with one key.
 
 ```json
 { "title": "headless v1", "status": "draft",
@@ -72,5 +72,5 @@ The pane reads one plan per project at `~/.claude/headroom/ladders/<project>.jso
 - 3 to 7 steps. `t` up to 30 chars, starts with a verb. `first` is one action under 2 minutes.
 - `kind: "look"` changes nothing (no edits, no push, no merge) and starts the moment they press the key; `"do"` lands as a draft they send themselves.
 - `base: true` marks the day's minimum; the rest are "if you have energy".
-- **Ticks are theirs.** When you think a step is done, set its `"maybeDone": true` and say so in one line; the pane asks them "confirm ✓?". Never set `"done"` yourself.
+- **Ticks are theirs.** When you think a step is done, set its `"maybeDone": true` and say so in one line; the pane asks them "confirm ✓?". Never set `"done"`, `"doneAt"` or `"parked"` yourself: the pane writes them.
 - Change only what you were asked to change in the file; keep their ticks.

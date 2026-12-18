@@ -5,20 +5,48 @@ export type Step = {
   kind: 'look' | 'do' // look changes nothing: no edits, no push, no merge
   base?: boolean // the day's minimum
   done?: boolean // only the owner sets it, from the pane
+  doneAt?: string // ISO time the owner ticked it (the pane writes it), for "steps this week"
+  parked?: boolean // put aside from the pane: never lost, the cursor skips it
   maybeDone?: boolean // the agent proposes a tick; the pane asks "confirm ✓?"
 }
 export type Plan = { title?: string; status: 'draft' | 'accepted' | 'paused'; steps: Step[] }
+// headroom's own onboarding, a plan like any other (<dir>/ladders/_onboarding.json), ticked by real events
+export type Onboarding = Plan & {
+  source?: string // the marketplace it came from (installed_plugins.json); absent under --plugin-dir
+  installedAt?: string
+  startedAt: string
+}
+// one chat from `claude agents --json`
+export type Chat = { id: string; name: string; label: string; isWaiting: boolean; isHeadroom: boolean }
+// counted from the log and the plans; null where there is no data yet (drawn as —)
+export type Stats = {
+  prompts: number
+  chats: number
+  projects: number
+  activeMs: number | null // ≈: the gaps under 5 min between today's events, summed
+  sincePauseMs: number | null // since the last 15-min gap between prompts; -1 = on a pause now
+  weekDone: number | null // steps ticked in the last 7 days (doneAt)
+  parked: number | null
+  week: number[] // prompts a day, the last 7 days, today last
+}
+export type Screen = 'onb' | 'plan' | 'today' | 'chat'
 export type View = {
   dir: string // the data dir: HEADROOM_DIR, else ~/.claude/headroom
   log: string
+  installed: string // installed_plugins.json (HEADROOM_INSTALLED moves it, for tests)
   project: string
   plan: Plan | null
+  onb: Onboarding | null
+  hasAnyPlan: boolean // any ladders/*.json besides the onboarding
+  stats: Stats | null
+  chats: Chat[] | null // null: not read yet, or claude agents did not answer
   gapMs: number | null
   lastPrompt: string | null
-  cursor: number // the current step, -1 when all are done
+  cursor: number // the current step, -1 when none is open
   running: number // the step whose first action was sent, -1 for none
   isResumed: boolean // "continue as is" after a long gap
-  tour: number | null // 0..3 while the tour runs; the tour lives in memory, never on disk
+  screen: Screen | null // null: onboarding until there is a plan here, then the plan
+  explain: number // 0, or 1..4 while "how it works" runs
 }
 
 declare module 'claude-code' {

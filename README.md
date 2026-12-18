@@ -1,6 +1,6 @@
 # headroom
 
-A Claude Code plugin that gives back working-memory headroom. It remembers where you stopped, offers a cheap first step back in, and reports in one fixed shape: verdict, progress, one small next action. Since 0.2 it has a side pane: one first step, one key, a progress bar and the plan, written by the agent and ticked by you.
+A Claude Code plugin that gives back working-memory headroom. It remembers where you stopped, offers a cheap first step back in, and reports in one fixed shape: verdict, progress, one small next action. It has a side pane: one first step, one key, a progress bar and the plan, written by the agent and ticked by you. Since 0.3 the onboarding is headroom's own plan, ticked by real events, and a Headroom chat in the ← list knows where the other chats stand.
 
 ## What it ships
 
@@ -16,53 +16,74 @@ A Claude Code plugin that gives back working-memory headroom. It remembers where
 | over 2 days | a gentle re-entry: your 3 last threads across projects, pick one |
 | just came from another project | one line: the other project is parked, safe |
 
-## The side pane (0.2)
+## The side pane (0.3)
 
-**Keys, in five lines.**
-1. The pane is one column of rows; its actions stand one per row, the main one first, its key on the right.
-2. `/headroom` opens it with the keys and the ring (`›`, accent ground) on the first row; opened by itself it leaves the keys at your prompt.
-3. Inside: ↑ ↓ move the ring row by row, Enter does the row, `ctrl+g` does the first row from anywhere.
-4. `Esc` hands the keys back to the prompt; `ctrl+x tab` takes you back into the pane.
-5. The dim line under the actions always says which of these applies right now.
-
-A pane beside the chat that costs zero tokens: it reads the activity log and the plan file every 2 seconds and never calls a model.
+**How it works, in four parts:** hooks → log → pane → Headroom chat.
+1. **Hooks** write one line per prompt, stop and session start to `~/.claude/headroom/activity.jsonl`. No model call.
+2. **The log** sits beside the plans, `ladders/<project>.json`, one per project. headroom's own onboarding is one more plan there, `ladders/_onboarding.json`.
+3. **The pane** reads both every 2 seconds and draws a fixed 42×24 frame. It never calls a model; a prompt leaves only when you press.
+4. **The Headroom chat** is a background session with the plugin's `headroom:lead` agent. It reads the same files and `claude agents --json`, only when you write to it.
 
 ```
-headroom · neurofolio
+headroom                      onboarding
+██████████░░░░░░░░░░░░░░░░░░░░░░░    2/7
+
+Found headroom on the marketplace
+Installed from gorazdo-plugins.
+2 min ago. Two steps are behind you.
+
+› Show me how it works               ^G
+  Skip onboarding
+
+
+✓ Found out about headroom   marketplace
+✓ Installed
+▶ Get to know headroom
+· Make your first plan
+· Finish one step
+· Come back after a break
+· Meet the Headroom chat
 ─────────────────────────────────────────
-▶ open :10150 and press Save
-Check saving
-A look step: it changes nothing.
-
-› Start                               ^G
-  Skip to the next step
-  Mark it done ✓
-↑↓ move · Enter acts · Esc: to the prompt
-
-██████████████░░░░░░░░░░░░░░░░░░░    3/7
-to “enough”: 2 more
-
-✓ Map the tickets                       ●
-▶ Check saving                          ●
-· Snapshots 320/768/1024                ○
-● must today   ○ if energy
-
-stopped at
-“fix the save in writer”
+ ○ My plan · none yet
+ ○ Today
+ ○ Headroom chat
+ ● Onboarding 2/7
+↑↓ move · Enter acts · Esc: the prompt
 ```
 
-The pane uses Claude Code theme keys only (`planMode` teal as its accent, `inactive`, `success`, `inverseText`), so it follows your theme, dark or light. The API has no way to read the chat accent colour itself. A part is drawn only when it has something to say (no empty bar, no blank plan rows), so nothing leaves a gap.
+The frame never moves: a header, the bar, a 3-line message, 3 action rows, 7 list rows, a 4-row menu and the keys line. Only the slots fill.
 
-- **One key: `ctrl+g`** from the prompt or inside the pane (or Enter on the first row) does the main thing of whatever the pane shows: break the work into steps, accept the draft plan, confirm a proposed tick, or start the current step. A `look` step starts at once; a `do` step lands in the prompt as a draft and you press Enter. headroom takes `ctrl+g` from Claude Code’s "open in editor". (0.2.0 used `ctrl+x h`, but a chord never reaches a plugin’s key hook, so it did nothing.)
-- **The plan is the agent's to write, yours to tick.** No plan: the key sends a ready prompt asking for 3–7 steps. The agent writes a draft to `<data dir>/ladders/<project>.json`; you accept with the key. When the agent thinks a step is done it sets `maybeDone`, and the pane asks "confirm ✓?": one key. Your own "Mark it done ✓" row stays. Schema: `types/index.d.ts` and the output style.
-- **Coming back.** The gap is the time since this project's last prompt or reply in the activity log. Under 20 min nothing changes; 20 min to 3 h puts where you stopped on top; 3 h to 2 days opens with what is done and a "show what already works" look step; over 2 days offers three choices: check the plan, continue as is, not today.
-- **Toasts** only answer what you did: `✓ 4/7`, "plan accepted". Nothing fires on a timer.
-- **`/headroom`** opens the pane (it opens by itself in windows of 144 columns or more). `/headroom tour` replays the tour, `/headroom skip` ends it.
-- **Status line.** Narrow windows do not seat the pane unasked, so headroom pins one plain line under the prompt, `headroom: ▶ 4/7 Check saving`. Nothing to set up: it is the plugin's own status entry, beside your `statusLine` if you have one.
+**Keys.** One column of rows. `/headroom` gives the pane the keys with the ring (`›`, accent ground) on the first row; ↑ ↓ move it row by row, through the actions and then the menu; Enter does the row; `ctrl+g` does the first row from the prompt or the pane; `Esc` hands the keys back; `ctrl+x tab` goes back in. The dim last line says which applies now.
 
-### The tour
+**Onboarding is a real plan.** No practice project. On first start the pane writes `ladders/_onboarding.json` with steps 1–2 ticked (found on the marketplace, installed: the marketplace and the install time come from `~/.claude/plugins/installed_plugins.json`), and step 3, "Get to know headroom", is current: four short screens, hooks → log → pane → chat. The rest tick on real events, never on a button:
 
-On first run (or `/headroom tour`) the pane runs a four-step tour on a practice project held in memory: the draft plan, a look step, a proposed tick, coming back after 3 h. `ctrl+g` moves on; nothing is sent to the model and nothing is written, except the first-run flag `<data dir>/toured` when it ends. `/headroom skip` (or the "Skip the tour" row) ends it. 0.2.0 sent the tour’s step to the agent as a real prompt, which named the session after it and seeded your real plan; that is gone.
+| step | ticks when |
+| --- | --- |
+| Make your first plan | a plan file appears in `ladders/` |
+| Finish one step | a step of any plan is ticked |
+| Come back after a break | a prompt comes after 15 min with no prompts |
+| Meet the Headroom chat | `claude agents --json` lists the Headroom chat |
+
+"Skip onboarding" ticks them all. It stays one row in the menu.
+
+**My plan.** The agent writes the plan, you tick it. No plan: the first row sends a ready prompt for 3–7 steps as a draft; you accept with one key. A `look` step starts at once, a `do` step lands in the prompt as a draft. The agent proposes a tick with `maybeDone`; the pane asks "confirm ✓?". "Mark it done ✓" writes `doneAt`; "Park it for later" sets `parked` (the cursor skips it, nothing is lost). Coming back: 20 min to 3 h shows where you stopped, 3 h to 2 days "Welcome back" with what is done and a look step, over 2 days "Long time no see" with three choices.
+
+**Today.** Only what is measured, counted from the log on this Mac. `≈` marks the one estimate (active time: the gaps under 5 min between today's events); `—` marks what has no data yet.
+
+| row | from |
+| --- | --- |
+| prompts today, chats · projects today | the log |
+| active | ≈, the log |
+| since last pause | the time since the last 15-min gap between prompts, or "on a pause" |
+| chats waiting on you | `claude agents --json`, background chats that are `blocked` |
+| steps this week · parked | `doneAt` and `parked` in the plans; `—` until a step was ticked from the pane |
+| this week | prompts a day, the last 7 days |
+
+**The Headroom chat.** The menu row starts it: `claude --bg -n Headroom --agent headroom:lead` in the data dir (plus `--plugin-dir` when the plugin is not installed). It appears in the ← list (Claude Code's agent view, the same list `claude agents` draws) as an idle session. It never messages anyone and never polls: it reads `activity.jsonl`, the plans and `claude agents --json` only when you write to it, and changes nothing. Its role is `agents/lead.md`. The row then offers to copy `claude attach Headroom` and to stop it. The launcher prints "no agent named headroom:lead"; the session does run as `@headroom:lead`.
+
+**Status line and toasts.** Narrow windows do not seat the pane unasked, so headroom pins one line under the prompt (`headroom: onboarding 2/7 · ctrl+g`, then `▶ 4/7 Check saving`). Toasts only answer what you did or an onboarding tick.
+
+The pane uses theme keys only (`planMode` teal as its accent, `inactive`, `success`, `warning`), so it follows your theme.
 
 ## Install
 
@@ -80,7 +101,7 @@ Options:
 - **Always on:** an output style in a plugin can set `force-for-plugin: true` in its frontmatter to apply itself whenever the plugin is enabled, overriding your `outputStyle` setting. headroom leaves it off, so you choose.
 - **User-level copy:** if your Claude Code does not honour `keep-coding-instructions` for plugin styles, copy the file instead: `cp output-styles/headroom.md ~/.claude/output-styles/`. Note the flag only matters on the full system prompt (see the output styles docs).
 - **Off switch for the hooks:** `touch ~/.claude/headroom/off`.
-- **Data dir:** `HEADROOM_DIR` moves the pane's dir (default `~/.claude/headroom`), `HEADROOM_LOG` the activity log, for the pane and the hooks alike.
+- **Data dir:** `HEADROOM_DIR` moves the pane's dir (default `~/.claude/headroom`), `HEADROOM_LOG` the activity log, for the pane and the hooks alike. `HEADROOM_INSTALLED` points the pane at another install record (tests).
 - **Requires** `jq` on your PATH. Without it the hooks do nothing.
 
 ## Test
@@ -89,7 +110,7 @@ Options:
 bash scripts/test.sh
 ```
 
-It pipes fake hook JSON into the script against a temp log (`HEADROOM_LOG`) with a fixed clock (`HEADROOM_NOW`), one check per tier. Then it runs `claude plugin test .`: the tour driven end to end on its simulated project (`tests/tour.test.tsx`), the skip key, and the four gap wordings. A broken tour turns it red.
+It pipes fake hook JSON into the script against a temp log (`HEADROOM_LOG`) with a fixed clock (`HEADROOM_NOW`), one check per tier. Then it runs `claude plugin test .` (`tests/pane.test.tsx`): the first frame is the onboarding plan with steps 1–2 ticked, the install record names the marketplace, each real event ticks its step, the Headroom chat starts as a background session with the lead agent, Today shows `—` before there is data and `≈` on the estimate, and the four gap wordings.
 
 ### The visual loop
 
@@ -97,7 +118,7 @@ It pipes fake hook JSON into the script against a temp log (`HEADROOM_LOG`) with
 bash scripts/shots.sh
 ```
 
-Drives a real `claude --plugin-dir .` in tmux (a private socket, `HEADROOM_DIR` in `shots/`, no model call), walks the tour with `ctrl+g` and every pane state (no plan, draft, step, confirm, enough, back after 3 h, long away), in a 110-column window, a 200-column one and the light theme, and writes PNGs to `shots/` (`*-pane.png` is the pane alone). Then it drives the pane by keys alone: `/headroom`, ↓, ↓, Enter, Esc, a frame after each (`*-07a` … `*-07e`). It fails if the first run does not show the tour, if the tour writes a plan, if a state never appears, if ↓ does not move the ring row by row, if Enter on "Mark it done ✓" does not tick the step, or if Esc does not hand the keys back. Needs tmux and `pnpm install` (playwright-core, Chromium from the Playwright cache).
+Drives a real `claude --plugin-dir .` in tmux with real keys (a private socket, `HEADROOM_DIR` in `shots/`, the install record a fixture, no model call) and writes PNGs to `shots/` (`*-pane.png` is the pane alone): the first frame, "how it works" by Enter, onboarding ticked by real events (a plan file written, a step ticked by ↓ ↓ Enter, a prompt after a 15-min pause, the Headroom chat started), Today, the Headroom chat row, the ← list with the Headroom session (`claude agents` in a window of its own: ← in the test session would move it to the background, where it loses `HEADROOM_DIR`), back after 3 h, a normal plan, and the first frame in the light theme. It fails if the first frame lacks the onboarding plan or its marketplace wording, if an event does not tick its step, if the ← list lacks the Headroom chat, or if ↓ / Enter / Esc do not walk the pane. The Headroom chat it starts is stopped and removed by its id. Needs tmux, jq and `pnpm install` (playwright-core, Chromium from the Playwright cache).
 
 ## Later (v2)
 

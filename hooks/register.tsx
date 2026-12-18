@@ -1,77 +1,70 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Plan, Step, View } from '../types'
+import type { Chat, Onboarding, Plan, Screen, Stats, Step, View } from '../types'
 
-// The side pane: one first step and one key, a progress bar, the plan, where you stopped.
-// It reads the activity log the bash hooks write and the plan file the agent writes.
-// Zero tokens: nothing here calls a model; prompts go out only on a press, never in the tour.
+// The side pane, a fixed 42×24 frame: header, bar, a 3-line message, 3 action rows, 7 list rows,
+// a 4-row menu (my plan, today, the Headroom chat, onboarding), the keys line. Only the slots change.
+// It reads the activity log the bash hooks write and the plan files the agent writes, every 2 s.
+// Zero tokens: nothing here calls a model; a prompt goes out only on a press.
 
 type $ = EngineInterface
 const PANE = 'headroom'
-// ctrl+g from the prompt. It is Claude Code's "open in editor"; headroom takes it, as the
-// approved mockups do. A chord such as ctrl+x h never reaches a plugin's ui.key hook.
+// ctrl+g from the prompt. It is Claude Code's "open in editor"; headroom takes it.
+// A chord such as ctrl+x h never reaches a plugin's ui.key hook.
 const KEY = 'ctrl+g'
 const KEYCAP = '^G'
-// Theme keys, so the pane follows the person's theme (dark, light, daltonized) by itself.
-// planMode is the theme's teal: headroom's own accent, apart from Claude's orange chrome.
+// Theme keys, so the pane follows the person's theme. planMode is the theme's teal: headroom's accent.
 const ACCENT = 'planMode'
 const MUTED = 'inactive'
-const COLUMNS = 42 // the dock width the pane asks for
-const LIST_ROWS = 7 // the plan list always takes 7 rows, so nothing below it jumps
+const COLUMNS = 42
+const LIST_ROWS = 7
 const MIN = 60_000
 const H = 60 * MIN
 const D = 24 * H
-const view = atom(
-  { plugin: 'headroom', key: 'view' } as const,
-  { dir: '', log: '', project: '', plan: null, gapMs: null, lastPrompt: null, cursor: 0, running: -1, isResumed: false, tour: null } as View,
-  { shape: 'view-2' },
-)
+const PAUSE = 15 * MIN // a break: 15 min with no prompts
+const CHAT_NAME = 'Headroom'
 
-// which action row holds the pane's ring, as ui.focus last reported it
+const EMPTY: View = {
+  dir: '', log: '', installed: '', project: '', plan: null, onb: null, hasAnyPlan: false, stats: null, chats: null,
+  gapMs: null, lastPrompt: null, cursor: 0, running: -1, isResumed: false, screen: null, explain: 0,
+}
+const view = atom({ plugin: 'headroom', key: 'view' } as const, EMPTY, { shape: 'view-3' })
+// which row holds the pane's ring, as ui.focus last reported it
 const focused = atom({ plugin: 'headroom', key: 'focused' } as const, null as string | null)
-// the action rows in drawing order, for up/down; the render writes it
+// the focusable rows in drawing order, for up/down; the render writes it
 let rowKeys: string[] = []
 
-// move the ring and record where it went (a ring the plugin moves is not always echoed to ui.focus)
-const ringTo = ($: EngineInterface, key: string) =>
+const ringTo = ($: $, key: string) =>
   $.ui.focus({ requestId: PANE, key }).then(
     () => update($, focused, () => key),
     () => {},
   )
 
 const planPath = (v: View) => `${v.dir}/ladders/${v.project.replace(/[^\w.-]/g, '_')}.json`
-const touredPath = (v: View) => `${v.dir}/toured`
+const onbPath = (v: View) => `${v.dir}/ladders/_onboarding.json`
 const fmtGap = (ms: number) =>
   ms < H ? `${Math.floor(ms / MIN)} min` : ms < D ? `${Math.floor(ms / H)} h ${Math.floor((ms % H) / MIN)} min` : `${Math.floor(ms / D)} d ${Math.floor((ms % D) / H)} h`
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.max(1, n - 1))}…` : s)
 const pad = (s: string, n: number) => clip(s, n).padEnd(n)
-// words into exactly `rows` lines of `width`, the last one cut: a slot of fixed height
-function wrap(text: string, width: number, rows: number): string[] {
-  const out: string[] = []
-  let line = ''
-  for (const word of text.split(' ')) {
-    if (line && (line + ' ' + word).length > width) (out.push(line), (line = word))
-    else line = line ? `${line} ${word}` : word
+const readJson = async ($: $, path: string): Promise<any> => {
+  try {
+    return JSON.parse(await $.fs.read(path))
+  } catch {
+    return null
   }
-  out.push(line)
-  const kept = out.slice(0, rows)
-  if (out.length > rows) kept[rows - 1] = clip(`${kept[rows - 1]} ${out.slice(rows).join(' ')}`, width)
-  while (kept.length < rows) kept.push('')
-  return kept
 }
 
 function fixCursor(plan: Plan | null, at: number): number {
   const steps = plan?.steps ?? []
   for (let k = 0; k < steps.length; k++) {
     const i = (Math.max(0, at) + k) % steps.length
-    if (!steps[i]?.done) return i
+    if (!steps[i]?.done && !steps[i]?.parked) return i
   }
   return -1
 }
 const isEnough = (steps: Step[]) => steps.some(s => s.base) && steps.filter(s => s.base).every(s => s.done)
 
-// One mode per pane state; the main key always does that mode's one thing.
 type Mode = 'empty' | 'draft' | 'paused' | 'confirm' | 'long' | 'back' | 'step' | 'alldone'
 function modeOf(v: View): Mode {
   const plan = v.plan
@@ -84,93 +77,195 @@ function modeOf(v: View): Mode {
   return v.cursor < 0 ? 'alldone' : 'step'
 }
 
-// ---- the tour: four fixed views in memory. Nothing is written, nothing is sent ----
+// ---- onboarding: headroom's own plan, ticked by real events ----
 
-const TOUR_PLAN: Plan = {
-  title: 'practice: the Save button',
-  status: 'draft',
-  steps: [
-    { t: 'Open the writer, press Save', first: 'open :3000/writer and press Save', kind: 'look', base: true },
-    { t: 'Find where the save is lost', first: 'search writer.ts for onSave', kind: 'do', base: true },
-    { t: 'Fix it and check by hand', first: 'add the missing await', kind: 'do', base: true },
-    { t: 'Add a dark theme', first: 'list the colour tokens', kind: 'do' },
-  ],
-}
-const TOUR_SAYS = [
-  `The agent drafted a plan for a practice project. ${KEYCAP} accepts it. Nothing in the tour is real.`,
-  `One step at a time. ${KEYCAP} starts it: a look step goes to the agent, a do step lands in your prompt.`,
-  `The agent thinks step 1 is done, so it proposes a tick. Only you tick: ${KEYCAP} confirms.`,
-  `Back after 3 hours: what is done, then one look step. ${KEYCAP} ends the tour.`,
+const ONB = ['Found out about headroom', 'Installed', 'Get to know headroom', 'Make your first plan', 'Finish one step', 'Come back after a break', 'Meet the Headroom chat']
+const ONB_HOW = ['', '', 'Four short screens. Nothing is sent.', 'Ticks when the agent writes your plan.', 'Ticks when you tick a step of yours.', 'Ticks the first time you return.', 'Ticks when the Headroom chat starts.']
+// hooks → log → pane → Headroom chat; each line fits the 40-cell body
+const EXPLAIN: [string, string, string][] = [
+  ['Hooks write a log', 'Each prompt and stop adds one line to', '~/.claude/headroom/activity.jsonl.'],
+  ['Plans live beside it', 'The agent writes ladders/<project>.json.', 'This onboarding is a plan there too.'],
+  ['The pane reads both', 'Every 2 s, no model. ^G presses row 1;', 'a prompt leaves only when you press.'],
+  ['The Headroom chat asks', 'A background chat in your ← list. It', 'reads the same files when you ask it.'],
 ]
-function tourView(v: View, n: number): View {
-  const accepted: Plan = { ...TOUR_PLAN, status: 'accepted' }
-  const steps = accepted.steps
-  const base = { ...v, project: 'practice', lastPrompt: 'make the Save button work', running: -1, isResumed: false, cursor: 0, gapMs: 4 * MIN }
-  if (n === 0) return { ...base, plan: TOUR_PLAN }
-  if (n === 1) return { ...base, plan: accepted }
-  if (n === 2) return { ...base, plan: { ...accepted, steps: steps.map((s, k) => (k === 0 ? { ...s, maybeDone: true } : s)) } }
-  return { ...base, cursor: 1, gapMs: 3 * H + 10 * MIN, plan: { ...accepted, steps: steps.map((s, k) => (k === 0 ? { ...s, done: true } : s)) } }
-}
-// what the pane shows: the tour's fixture while it runs, else the real project
-const shown = (v: View) => (v.tour === null ? v : tourView(v, v.tour))
+const onbDone = (v: View) => (v.onb?.steps ?? []).filter(s => s.done).length
+const onbNext = (v: View) => (v.onb ? v.onb.steps.findIndex(s => !s.done) : 2)
+const screenOf = (v: View): Screen => v.screen ?? (v.onb && onbNext(v) >= 0 && !v.plan ? 'onb' : 'plan')
 
-async function startTour($: $) {
-  await update($, view, old => ({ ...old, tour: 0 }))
-  $.ui.status(statusLine(await read($, view)))
-  void $.ui.open({ id: PANE, title: 'headroom', columns: COLUMNS })
-}
-
-async function endTour($: $, say: string) {
-  const v = await update($, view, old => ({ ...old, tour: null }))
-  await $.fs.write(touredPath(v), `${new Date(await $.clock.now()).toISOString()}\n`).catch(() => {})
-  await load($)
-  $.ui.status(statusLine(await read($, view)))
-  $.ui.toast(say)
+// first start: write the onboarding with steps 1–2 ticked (found on the marketplace, installed)
+async function startOnboarding($: $, v: View) {
+  if (await readJson($, onbPath(v))) return
+  const now = new Date(await $.clock.now()).toISOString()
+  // installed_plugins.json: "headroom@<marketplace>": [{ installedAt }]; nothing there under --plugin-dir
+  const record = await readJson($, v.installed)
+  const key = Object.keys(record?.plugins ?? {}).find(k => k.startsWith('headroom@'))
+  const onb: Onboarding = {
+    title: 'onboarding',
+    status: 'accepted',
+    ...(key ? { source: key.slice('headroom@'.length), installedAt: record.plugins[key]?.[0]?.installedAt } : {}),
+    startedAt: now,
+    steps: ONB.map((t, i) => ({ t, first: ONB_HOW[i] ?? '', kind: 'look', ...(i < 2 ? { done: true, doneAt: now } : {}) })),
+  }
+  await $.fs.write(onbPath(v), JSON.stringify(onb, null, 2) + '\n')
 }
 
-// ---- real use ----
+async function tickOnb($: $, which: number[], quiet = false) {
+  const v = await read($, view)
+  const onb = await readJson($, onbPath(v))
+  if (!onb?.steps) return
+  const now = new Date(await $.clock.now()).toISOString()
+  const fresh = which.filter(i => onb.steps[i] && !onb.steps[i].done)
+  if (!fresh.length) return
+  for (const i of fresh) onb.steps[i] = { ...onb.steps[i], done: true, doneAt: now }
+  await $.fs.write(onbPath(v), JSON.stringify(onb, null, 2) + '\n')
+  if (!quiet) $.ui.toast(`✓ onboarding ${onb.steps.filter((s: Step) => s.done).length}/7 · ${ONB[fresh.at(-1) ?? 0]}`)
+}
 
-async function load($: $) {
+// ---- reading the disk ----
+
+type Row = { ts: string; t: number; event: string; session_id?: string; cwd?: string; project?: string; prompt?: string }
+
+async function load($: $): Promise<void> {
   const v = await read($, view)
   if (!v.dir) return
   const now = await $.clock.now()
-  let plan: Plan | null = null
-  try {
-    const parsed = JSON.parse(await $.fs.read(planPath(v)))
-    if (parsed && Array.isArray(parsed.steps)) plan = { ...parsed, steps: parsed.steps.slice(0, LIST_ROWS) }
-  } catch {}
-  // ponytail: reads the last 256 KB of the log, a few weeks of work; enough for one project's last event
+  const parsed = await readJson($, planPath(v))
+  const plan: Plan | null = parsed && Array.isArray(parsed.steps) ? { ...parsed, steps: parsed.steps.slice(0, LIST_ROWS) } : null
+  const onbRaw = await readJson($, onbPath(v))
+  const onb: Onboarding | null = onbRaw && Array.isArray(onbRaw.steps) ? onbRaw : null
+  // every plan, for "first plan written", "first step ticked" and the week's numbers
+  const names = await $.fs.list(`${v.dir}/ladders`).then(
+    l => l.filter(f => f.kind === 'file' && f.name.endsWith('.json') && f.name !== '_onboarding.json').map(f => f.name),
+    () => [] as string[],
+  )
+  const plans: Plan[] = []
+  for (const name of names) {
+    const p = await readJson($, `${v.dir}/ladders/${name}`)
+    if (p && Array.isArray(p.steps)) plans.push(p)
+  }
+  // ponytail: reads the last 256 KB of the log, a few weeks of work; enough for a week of stats
   const size = await $.fs.stat(v.log).then(s => s.size).catch(() => 0)
   const text = size ? await $.fs.read(v.log, { offset: Math.max(0, size - 262_144) }).catch(() => '') : ''
-  const rows = text.split('\n').flatMap(line => {
+  const rows: Row[] = text.split('\n').flatMap(line => {
     try {
       const row = JSON.parse(line)
-      // SessionStart is not activity: it would reset the gap the moment you come back
-      return row && row.project === v.project && row.event !== 'SessionStart' ? [row] : []
+      const t = Date.parse(row?.ts)
+      // the Headroom chat runs in the data dir: its own lines are not your work
+      return row && t && row.cwd !== v.dir ? [{ ...row, t }] : []
     } catch {
       return []
     }
   })
-  const last = rows.at(-1)
+  // SessionStart is not activity: it would reset the gap the moment you come back
+  const here = rows.filter(r => r.project === v.project && r.event !== 'SessionStart')
+  const last = here.at(-1)
   // whole minutes: the poll redraws only when something on screen would change
-  const gapMs = last ? Math.floor(Math.max(0, now - Date.parse(last.ts)) / MIN) * MIN : null
-  const lastPrompt: string | null = rows.findLast(r => typeof r.prompt === 'string')?.prompt ?? null
+  const gapMs = last ? Math.floor(Math.max(0, now - last.t) / MIN) * MIN : null
+  const lastPrompt = here.findLast(r => typeof r.prompt === 'string')?.prompt ?? null
   const cursor = fixCursor(plan, v.cursor)
   const isResumed = v.isResumed && gapMs !== null && gapMs >= 20 * MIN
-  if (JSON.stringify([plan, gapMs, lastPrompt, cursor, isResumed]) === JSON.stringify([v.plan, v.gapMs, v.lastPrompt, v.cursor, v.isResumed])) return
-  const next = await update($, view, old => ({ ...old, plan, gapMs, lastPrompt, cursor, isResumed }))
-  $.ui.status(statusLine(next))
+  const stats = countStats(rows, plans, now)
+
+  // onboarding steps 4–7 tick on real events, never on a button
+  if (onb) {
+    const prompts = rows.filter(r => r.event === 'UserPromptSubmit')
+    const started = Date.parse(onb.startedAt)
+    const isBack = prompts.some((r, i) => i > 0 && r.t > started && r.t - (prompts[i - 1]?.t ?? r.t) >= PAUSE)
+    const due = [plans.length > 0 && 3, plans.some(p => p.steps.some(s => s.done)) && 4, isBack && 5, !!v.chats?.some(c => c.isHeadroom) && 6].filter(
+      (i): i is number => typeof i === 'number' && !onb.steps[i]?.done,
+    )
+    if (due.length) return tickOnb($, due).then(() => load($))
+  }
+
+  const next = { plan, onb, hasAnyPlan: plans.length > 0, stats, gapMs, lastPrompt, cursor, isResumed }
+  if (JSON.stringify(next) === JSON.stringify({ plan: v.plan, onb: v.onb, hasAnyPlan: v.hasAnyPlan, stats: v.stats, gapMs: v.gapMs, lastPrompt: v.lastPrompt, cursor: v.cursor, isResumed: v.isResumed })) return
+  $.ui.status(statusLine(await update($, view, old => ({ ...old, ...next }))))
+}
+
+// only what the log and the plans hold; an estimate is marked ≈ when drawn, a missing number is null
+function countStats(rows: Row[], plans: Plan[], now: number): Stats {
+  const day = (t: number) => new Date(t).toDateString()
+  const today = rows.filter(r => day(r.t) === day(now))
+  const events = today.filter(r => r.event !== 'SessionStart')
+  let activeMs = 0
+  for (let i = 1; i < events.length; i++) {
+    const gap = (events[i]?.t ?? 0) - (events[i - 1]?.t ?? 0)
+    if (gap > 0 && gap < 5 * MIN) activeMs += gap
+  }
+  const prompts = rows.filter(r => r.event === 'UserPromptSubmit')
+  let sincePauseMs: number | null = null
+  const lastAt = prompts.at(-1)?.t
+  if (lastAt !== undefined) {
+    let i = prompts.length - 1
+    while (i > 0 && (prompts[i]?.t ?? 0) - (prompts[i - 1]?.t ?? 0) < PAUSE) i--
+    sincePauseMs = now - lastAt >= PAUSE ? -1 : Math.floor((now - (prompts[i]?.t ?? now)) / MIN) * MIN
+  }
+  const steps = plans.flatMap(p => p.steps)
+  const week = Array.from({ length: 7 }, (_, k) => prompts.filter(r => day(r.t) === day(now - (6 - k) * D)).length)
+  return {
+    prompts: today.filter(r => r.event === 'UserPromptSubmit').length,
+    chats: new Set(events.map(r => r.session_id)).size,
+    projects: new Set(events.map(r => r.project)).size,
+    activeMs: events.length ? Math.floor(activeMs / MIN) * MIN : null,
+    sincePauseMs,
+    weekDone: steps.some(s => s.doneAt) ? steps.filter(s => s.doneAt && now - Date.parse(s.doneAt) < 7 * D).length : null,
+    parked: plans.length ? steps.filter(s => s.parked && !s.done).length : null,
+    week,
+  }
+}
+
+// `claude agents --json`: the chats the ← list shows. Read on start, on opening Today or the chat
+// screen, and every 30 s while one of those is shown; a process, never a model turn.
+const chatState = (a: any, isHeadroom: boolean) => {
+  const isWaiting = a.state === 'blocked' && !isHeadroom
+  return { isHeadroom, isWaiting, label: isWaiting ? 'waiting on you' : a.state === 'blocked' ? 'idle' : String(a.state ?? a.status ?? '') }
+}
+async function refreshChats($: $) {
+  let chats: Chat[] | null = null
+  try {
+    const { exitCode, stdout } = await $.process.run(['claude', 'agents', '--json'], { timeoutMs: 15_000 })
+    const list = exitCode === 0 ? JSON.parse(stdout) : null
+    if (Array.isArray(list))
+      chats = list.map((a: any) => ({
+        id: String(a.id ?? a.sessionId ?? ''),
+        name: String(a.name ?? a.id ?? '?'),
+        // background chats say `state` (blocked = waiting on you), open ones `status`; the Headroom
+        // chat is blocked too until you write to it, but it waits on nothing
+        ...chatState(a, a.name === CHAT_NAME && a.kind === 'background' && !['stopped', 'done', 'failed'].includes(a.state)),
+      }))
+  } catch {}
+  await update($, view, old => ({ ...old, chats }))
+  await load($)
+}
+
+// the Headroom chat: a background session with the plugin's lead agent, in the data dir. Spiked:
+// `$.process.run` starts it and it lands in `claude agents` (the ← list); the launcher warns
+// "no agent named headroom:lead" but the session does run as @headroom:lead.
+async function startChat($: $) {
+  const v = await read($, view)
+  const root = (await $.process.hookEnv().catch(() => ({}) as Record<string, string>)).CLAUDE_PLUGIN_ROOT ?? ''
+  const record = await readJson($, v.installed)
+  const isInstalled = Object.entries(record?.plugins ?? {}).some(([k, list]) => k.startsWith('headroom@') && Array.isArray(list) && list.some((r: any) => r?.installPath === root))
+  const argv = ['claude', '--bg', '-n', CHAT_NAME, '--agent', 'headroom:lead', ...(isInstalled || !root ? [] : ['--plugin-dir', root])]
+  const res = await $.process.run(argv, { cwd: v.dir, timeoutMs: 60_000 }).catch(err => ({ exitCode: 1, stdout: '', stderr: String(err) }))
+  $.ui.toast(res.exitCode === 0 ? 'Headroom chat started. ← from the prompt lists it.' : `Could not start it: ${clip(res.stderr.trim(), 60)}`)
+  await refreshChats($)
+}
+
+async function stopChat($: $) {
+  const id = (await read($, view)).chats?.find(c => c.isHeadroom)?.id
+  if (id) await $.process.run(['claude', 'stop', id], { timeoutMs: 15_000 }).catch(() => {})
+  $.ui.toast('Headroom chat stopped. Its history is kept.')
+  await refreshChats($)
 }
 
 function statusLine(v: View): string {
-  if (v.tour !== null) return `tour ${v.tour + 1}/4 · ${KEY}`
   const steps = v.plan?.steps ?? []
-  const done = steps.filter(s => s.done).length
   const cur = steps[v.cursor]
-  if (!v.plan) return `no plan · ${KEY}`
+  if (!v.plan) return v.onb && onbNext(v) >= 0 ? `onboarding ${onbDone(v)}/7 · ${KEY}` : `no plan · ${KEY}`
   if (v.plan.status === 'draft') return `draft plan · ${KEY} accepts`
   if (steps.some(s => s.maybeDone && !s.done)) return `confirm ✓? · ${KEY}`
-  return cur ? `▶ ${v.cursor + 1}/${steps.length} ${cur.t}` : `✓ ${done}/${steps.length}`
+  return cur ? `▶ ${v.cursor + 1}/${steps.length} ${cur.t}` : `✓ ${steps.filter(s => s.done).length}/${steps.length}`
 }
 
 async function writePlan($: $, v: View, plan: Plan) {
@@ -195,7 +290,7 @@ function startPrompt(v: View, i: number, step: Step) {
   return (
     `headroom: starting step ${i + 1}/${v.plan?.steps.length} "${step.t}". Don't recap. ` +
     `Do the first action yourself: ${step.first}. Show the result in at most 5 lines, then give me one next click. ` +
-    `When the step looks done, set "maybeDone": true on it in ${planPath(v)}; never set "done".`
+    `When the step looks done, set "maybeDone": true on it in ${planPath(v)}; never set "done", "doneAt" or "parked".`
   )
 }
 
@@ -204,7 +299,8 @@ const doneList = (v: View) => (v.plan?.steps ?? []).filter(s => s.done).map(s =>
 async function tick($: $, i: number) {
   const v = await read($, view)
   if (!v.plan?.steps[i]) return
-  const steps = v.plan.steps.map((s, k) => (k === i ? { ...s, done: true, maybeDone: false } : s))
+  const doneAt = new Date(await $.clock.now()).toISOString()
+  const steps = v.plan.steps.map((s, k) => (k === i ? { ...s, done: true, doneAt, maybeDone: false, parked: false } : s))
   await update($, view, old => ({ ...old, running: -1, cursor: i }))
   await writePlan($, v, { ...v.plan, steps })
   // "enough" is said once: on the tick that completes the minimum
@@ -212,35 +308,231 @@ async function tick($: $, i: number) {
   $.ui.toast(`✓ ${steps.filter(s => s.done).length}/${steps.length}${said ? ' · enough for today' : ''}`)
 }
 
-async function mainAction($: $, consent = `Pressed ${KEY} in headroom`) {
+async function park($: $, i: number) {
   const v = await read($, view)
-  if (v.tour !== null) {
-    if (v.tour >= 3) return endTour($, 'Tour done. This is your real project now.')
-    const next = await update($, view, old => ({ ...old, tour: (old.tour ?? 0) + 1 }))
-    $.ui.status(statusLine(next))
-    return
-  }
-  const mode = modeOf(v)
   const plan = v.plan
-  if (mode === 'empty' || mode === 'alldone' || !plan) await send($, breakdownPrompt(v), consent)
-  else if (mode === 'draft') {
-    await writePlan($, v, { ...plan, status: 'accepted' })
-    $.ui.toast(`Plan accepted · 0/${plan.steps.length}`)
-  } else if (mode === 'paused') await writePlan($, v, { ...plan, status: 'accepted' })
-  else if (mode === 'confirm') await tick($, plan.steps.findIndex(s => s.maybeDone && !s.done))
-  else if (mode === 'long')
-    await send($, `headroom: back after ${fmtGap(v.gapMs ?? 0)}. Check whether the plan in ${planPath(v)} is still alive: compare each open step with the repo, changing nothing. At most 5 lines; propose plan edits only as one question.`, consent)
-  else if (mode === 'back')
-    await send($, `headroom: back after ${fmtGap(v.gapMs ?? 0)}. Don't recap. Show me what already works in ${v.project} (done: ${doneList(v).join(', ') || 'nothing yet'}), changing nothing, in at most 5 lines. End with one next click for me.`, consent)
-  else {
-    const step = plan.steps[v.cursor]
-    if (!step) return
-    const text = startPrompt(v, v.cursor, step)
-    // a look step starts at once; a do step lands as a draft and you press Enter yourself
-    if (step.kind === 'look') await send($, text, consent)
-    else await $.prompt.fill({ text })
-    await update($, view, old => ({ ...old, running: v.cursor }))
+  if (!plan?.steps[i]) return
+  const steps = plan.steps.map((s, k) => (k === i ? { ...s, parked: true } : s))
+  await update($, view, old => ({ ...old, cursor: fixCursor({ ...plan, steps }, i + 1) }))
+  await writePlan($, v, { ...plan, steps })
+  $.ui.toast(`Parked. ${steps.filter(s => s.parked && !s.done).length} waiting, none lost.`)
+}
+
+const goTo = ($: $, screen: Screen) => async () => {
+  await update($, view, old => ({ ...old, screen, explain: 0 }))
+  if (screen === 'today' || screen === 'chat') void refreshChats($)
+}
+
+// ---- what each screen shows: one model for the drawing and for ctrl+g ----
+
+type Act = { key: string; label: string; run: () => unknown }
+type Line = { left: string; right?: string; color?: string; rightColor?: string; dim?: boolean; bold?: boolean }
+type Model = { ctx: string; title: string; titleColor: string; d1: string; d2: string; acts: Act[]; list: Line[]; have: number; total: number }
+
+function model($: $, v: View): Model {
+  const screen = screenOf(v)
+  const steps = v.plan?.steps ?? []
+  const done = steps.filter(s => s.done).length
+  const isPlanBar = screen !== 'onb' && !!v.plan
+  const m: Model = { ctx: screen === 'onb' ? 'onboarding' : v.project, title: '', titleColor: ACCENT, d1: '', d2: '', acts: [], list: [], have: isPlanBar ? done : onbDone(v), total: isPlanBar ? steps.length : 7 }
+  const act = (key: string, label: string, run: () => unknown) => m.acts.push({ key, label, run })
+  const consent = (label: string) => `Pressed ${label} in headroom`
+  const breakdown = (label: string) => act('main', label, () => send($, breakdownPrompt(v), consent(label)))
+
+  if (screen === 'onb') {
+    const next = onbNext(v)
+    const skip = () =>
+      act('skip', 'Skip onboarding', async () => {
+        await update($, view, old => ({ ...old, explain: 0, screen: null }))
+        await tickOnb($, [0, 1, 2, 3, 4, 5, 6], true)
+        await load($)
+        $.ui.toast('Onboarding skipped. It stays in the menu.')
+      })
+    if (v.explain > 0) {
+      const [t, a, b] = EXPLAIN[v.explain - 1] ?? ['', '', '']
+      m.title = `${v.explain}/4  ${t}`
+      m.d1 = a
+      m.d2 = b
+      if (v.explain < 4) act('main', 'Next', () => update($, view, old => ({ ...old, explain: old.explain + 1 })))
+      else
+        act('main', 'Got it ✓', async () => {
+          await update($, view, old => ({ ...old, explain: 0 }))
+          await tickOnb($, [2])
+          await load($)
+        })
+      skip()
+    } else if (next === 2) {
+      const onb = v.onb
+      m.title = 'Found headroom on the marketplace'
+      // what is known for sure: the marketplace and when, from installed_plugins.json
+      const ago = onb?.installedAt ? `${fmtGap(Math.max(0, Date.parse(onb.startedAt) - Date.parse(onb.installedAt)))} ago. ` : ''
+      m.d1 = onb?.source ? `Installed from ${onb.source}.` : 'Loaded from a local folder (--plugin-dir).'
+      m.d2 = `${ago}Two steps are behind you.`
+      act('main', 'Show me how it works', () => update($, view, old => ({ ...old, explain: 1 })))
+      skip()
+    } else if (next === 3) {
+      m.title = '▶ Make your first plan'
+      m.d1 = 'The agent breaks your work into 3–7'
+      m.d2 = 'steps. This is the first prompt sent.'
+      breakdown('Break my work into steps')
+    } else if (next < 0) {
+      m.title = 'Onboarding done ✓'
+      m.titleColor = 'success'
+      m.d1 = 'It stays here, one row in the menu.'
+      if (v.plan) act('main', 'Go to my plan', goTo($, 'plan'))
+      else breakdown('Break my work into steps')
+    } else {
+      m.title = `▶ ${ONB[next]}`
+      m.d1 = ONB_HOW[next] ?? ''
+      if (next === 6) {
+        m.d2 = 'A background chat, idle until you ask.'
+        act('main', 'Start the Headroom chat', () => startChat($))
+      } else {
+        m.d2 = 'Nothing to press here.'
+        act('main', 'Go to my plan', goTo($, 'plan'))
+      }
+    }
+    m.list = ONB.map((t, i) => {
+      const isDone = !!v.onb?.steps[i]?.done
+      const isCur = i === next
+      const note = i === 0 ? 'marketplace' : ''
+      return { left: `${isDone ? '✓' : isCur ? '▶' : '·'} ${t}`, right: note, color: isCur ? ACCENT : undefined, dim: isDone, rightColor: MUTED }
+    })
+  } else if (screen === 'today') {
+    const s = v.stats
+    m.title = 'Today with headroom'
+    m.d1 = 'Counted from the log on this Mac.'
+    m.d2 = '≈ is an estimate, — is not measured.'
+    act('main', v.plan ? 'Back to my plan' : 'Back to onboarding', goTo($, v.plan ? 'plan' : 'onb'))
+    const dash = (n: number | null | undefined, f: (n: number) => string = String) => (n === null || n === undefined ? '—' : f(n))
+    const max = Math.max(1, ...(s?.week ?? []))
+    const spark = (s?.week ?? []).map(n => (n ? '▁▂▃▄▅▆▇█'[Math.min(7, Math.floor((n / max) * 7.99))] : '·')).join('')
+    const waiting = v.chats ? v.chats.filter(c => c.isWaiting).length : null
+    m.list = [
+      { left: 'prompts today', right: dash(s?.prompts) },
+      { left: 'chats · projects today', right: s ? `${s.chats} · ${s.projects}` : '—' },
+      { left: 'active', right: dash(s?.activeMs, n => `≈ ${fmtGap(n)}`) },
+      { left: 'since last pause', right: dash(s?.sincePauseMs, n => (n < 0 ? 'on a pause' : fmtGap(n))) },
+      { left: 'chats waiting on you', right: dash(waiting), color: waiting ? 'warning' : undefined, rightColor: waiting ? 'warning' : undefined },
+      { left: 'steps this week · parked', right: `${dash(s?.weekDone)} · ${dash(s?.parked)}` },
+      { left: `this week  ${spark || '·······'}`, right: 'prompts a day', color: ACCENT, rightColor: MUTED },
+    ]
+  } else if (screen === 'chat') {
+    const mine = v.chats?.find(c => c.isHeadroom)
+    m.title = mine ? 'Headroom chat is running' : 'Headroom chat is not running'
+    m.titleColor = mine ? 'success' : ACCENT
+    m.d1 = mine ? 'In the prompt press ←, pick Headroom.' : 'One chat that knows all the others.'
+    m.d2 = mine ? 'It reads the log. It changes nothing.' : 'It lives in the ← list of chats.'
+    if (mine) {
+      act('main', 'Copy “claude attach Headroom”', async () => {
+        const r = await $.ui.copy({ text: `claude attach ${CHAT_NAME}` })
+        $.ui.toast(r.isCopied ? 'Copied. ← from the prompt works too.' : 'Copy failed. Type: claude attach Headroom')
+      })
+      act('stopchat', 'Stop the Headroom chat', () => stopChat($))
+    } else act('main', 'Start the Headroom chat', () => startChat($))
+    const others = (v.chats ?? []).filter(c => !c.isHeadroom)
+    m.list = v.chats
+      ? [
+          { left: 'chats now · from claude agents', dim: true },
+          { left: `${mine ? '●' : '○'} Headroom`, right: mine ? `companion · ${mine.label || 'idle'}` : 'not started', color: mine ? 'success' : MUTED, rightColor: MUTED },
+          ...others.slice(0, 5).map(c => ({ left: `${c.isWaiting ? '◆' : '·'} ${c.name}`, right: c.label, rightColor: c.isWaiting ? 'warning' : MUTED })),
+        ]
+      : [{ left: 'Reading claude agents…', dim: true }]
+  } else {
+    // the plan: one mode per state, the main row always does that mode's one thing
+    const mode = modeOf(v)
+    const plan = v.plan
+    const cur = steps[v.cursor]
+    const asked = steps.findIndex(s => s.maybeDone && !s.done)
+    if (mode === 'empty' || !plan) {
+      m.title = 'No plan yet.'
+      m.d1 = 'The agent breaks the work into 3–7'
+      m.d2 = 'steps.'
+      breakdown('Break my work into steps')
+    } else if (mode === 'alldone') {
+      const parked = steps.filter(s => s.parked && !s.done).length
+      m.title = parked ? `${done} done · ${parked} parked` : `All ${steps.length} steps done ✓`
+      m.titleColor = 'success'
+      m.d1 = parked ? 'Parked steps wait, none lost.' : 'Enough. Nothing is waiting on you.'
+      breakdown('Plan the next piece')
+    } else if (mode === 'draft') {
+      m.title = `The agent proposes ${steps.length} steps`
+      m.d1 = 'Accept, or say what to change.'
+      act('main', 'Accept', async () => {
+        await writePlan($, v, { ...plan, status: 'accepted' })
+        $.ui.toast(`Plan accepted · 0/${steps.length}`)
+      })
+      act('fix', 'Change it in chat', () => $.prompt.fill({ text: 'Fix the plan: ' }))
+      act('drop', 'Drop the plan', async () => {
+        await $.fs.remove(planPath(v)).catch(() => {})
+        await load($)
+      })
+    } else if (mode === 'confirm') {
+      m.title = `Step ${asked + 1} looks done`
+      m.d1 = steps[asked]?.t ?? ''
+      m.d2 = 'The agent proposes, you tick.'
+      act('main', 'Yes, done ✓', () => tick($, asked))
+      act('notyet', 'Not yet', () => writePlan($, v, { ...plan, steps: steps.map((s, k) => (k === asked ? { ...s, maybeDone: false } : s)) }))
+    } else if (mode === 'long') {
+      m.title = 'Long time no see'
+      m.d1 = `Done ${done} of ${steps.length}. The plan may be stale.`
+      act('main', 'Check the plan', () =>
+        send($, `headroom: back after ${fmtGap(v.gapMs ?? 0)}. Check whether the plan in ${planPath(v)} is still alive: compare each open step with the repo, changing nothing. At most 5 lines; propose plan edits only as one question.`, consent('Check the plan')),
+      )
+      act('resume', 'Continue as is', () => update($, view, old => ({ ...old, isResumed: true })))
+      act('pause', 'Not today', () => writePlan($, v, { ...plan, status: 'paused' }))
+    } else if (mode === 'paused') {
+      m.title = 'Paused.'
+      m.titleColor = MUTED
+      m.d1 = 'Nothing is waiting on you.'
+      act('main', 'Continue', () => writePlan($, v, { ...plan, status: 'accepted' }))
+    } else if (mode === 'back') {
+      m.title = `Welcome back · ${fmtGap(v.gapMs ?? 0)}`
+      m.d1 = done ? `Done: ${doneList(v).join(', ')}` : 'Nothing done yet. That is fine.'
+      m.d2 = 'A look step: it changes nothing.'
+      act('main', 'Show what works', () =>
+        send($, `headroom: back after ${fmtGap(v.gapMs ?? 0)}. Don't recap. Show me what already works in ${v.project} (done: ${doneList(v).join(', ') || 'nothing yet'}), changing nothing, in at most 5 lines. End with one next click for me.`, consent('Show what works')),
+      )
+      act('straight', `Straight to step ${v.cursor + 1}`, () => update($, view, old => ({ ...old, isResumed: true })))
+    } else {
+      const isAway = v.gapMs !== null && v.gapMs >= 20 * MIN
+      const label = v.running === v.cursor ? 'Again' : 'Start'
+      if (isEnough(steps)) {
+        m.title = 'Enough for today ✓'
+        m.titleColor = 'success'
+        m.d1 = `If you have energy: ${cur?.t ?? ''}`
+      } else {
+        m.title = `▶ ${cur?.first ?? ''}`
+        m.d1 = cur?.t ?? ''
+        m.d2 = isAway ? `Away ${fmtGap(v.gapMs ?? 0)}. Where you stopped: below.` : v.running === v.cursor ? 'Sent. Press again to resend.' : cur?.kind === 'look' ? 'A look step: it changes nothing.' : 'A do step: it lands in your prompt.'
+      }
+      act('main', label, async () => {
+        if (!cur) return
+        const text = startPrompt(v, v.cursor, cur)
+        // a look step starts at once; a do step lands as a draft and you press Enter yourself
+        if (cur.kind === 'look') await send($, text, consent(label))
+        else await $.prompt.fill({ text })
+        await update($, view, old => ({ ...old, running: v.cursor }))
+      })
+      act('tick', 'Mark it done ✓', () => tick($, v.cursor))
+      act('park', 'Park it for later', () => park($, v.cursor))
+    }
+    m.list = steps.map((s, i) => {
+      const isCur = mode !== 'draft' && i === v.cursor
+      const mark = mode === 'draft' ? `${i + 1}` : s.done ? '✓' : s.parked ? '‖' : isCur ? '▶' : '·'
+      return { left: `${mark} ${s.t}${i === v.running ? ' · sent' : ''}`, right: s.parked && !s.done ? 'parked' : s.kind, color: isCur ? ACCENT : undefined, dim: !!s.done, rightColor: MUTED }
+    })
+    if (!plan) m.list = [{ left: 'Your steps will be listed here.', dim: true }]
+    if (v.lastPrompt && m.list.length <= LIST_ROWS - 2) m.list.push({ left: '' }, { left: `stopped at “${v.lastPrompt}”`, dim: true })
   }
+  return m
+}
+
+// ctrl+g: the first action row of whatever the pane shows
+async function mainAction($: $) {
+  await model($, await read($, view)).acts[0]?.run()
+  // the rows may have changed under the ring: put it on row 1, as after any action (denied, harmless, when the pane does not hold the keys)
+  $.clock.after(50, () => void ringTo($, 'main'))
 }
 
 // ---- wiring ----
@@ -248,40 +540,33 @@ async function mainAction($: $, consent = `Pressed ${KEY} in headroom`) {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
-    await $.command.register({ name: 'headroom', description: 'Open the headroom pane · /headroom tour replays the tour', argumentHint: '[tour|skip]' })
+    await $.command.register({ name: 'headroom', description: 'Open the headroom pane' })
     if (!e.isInteractive) return result
     const home = (await $.env.get('HOME')) ?? ''
     const dir = (await $.env.get('HEADROOM_DIR')) ?? `${home}/.claude/headroom`
+    // the Headroom chat itself runs in the data dir: no pane there
+    if (e.cwd === dir) return result
     const log = (await $.env.get('HEADROOM_LOG')) ?? `${dir}/activity.jsonl`
+    const installed = (await $.env.get('HEADROOM_INSTALLED')) ?? `${home}/.claude/plugins/installed_plugins.json`
     const project = e.cwd.split('/').filter(Boolean).at(-1) ?? 'home'
-    // a reload runs this again with $.state kept: a tour under way stays where it is
-    const v = await update($, view, old => ({ ...old, dir, log, project }))
-    // ponytail: 2 s poll, the API has no file watch
-    $.clock.every(2000, () => void load($))
+    // a reload runs this again with $.state kept
+    const v = await update($, view, old => ({ ...old, dir, log, installed, project }))
+    await startOnboarding($, v).catch(err => $.ui.log(`headroom: ${err}`, { to: 'debug' }))
+    let polls = 0
+    // ponytail: 2 s poll, the API has no file watch; claude agents every 30 s, only on the screens that show it
+    $.clock.every(2000, async () => {
+      await load($)
+      const s = screenOf(await read($, view))
+      if (++polls % 15 === 0 && (s === 'today' || s === 'chat')) await refreshChats($)
+    })
     await load($)
-    // the first-run flag is a file in the data dir, so HEADROOM_DIR gives a clean first run
-    const isToured = await $.fs.stat(touredPath(v)).then(
-      () => true,
-      () => false,
-    )
-    if (v.tour === null && !isToured) await startTour($)
-    else {
-      $.ui.status(statusLine(await read($, view)))
-      void $.ui.open({ id: PANE, title: 'headroom', columns: COLUMNS })
-    }
+    void refreshChats($)
+    $.ui.status(statusLine(await read($, view)))
+    void $.ui.open({ id: PANE, title: 'headroom', columns: COLUMNS })
     return result
   })
 
-  on('command.run', { command: 'headroom' }, async ($, e) => {
-    const arg = e.args.trim()
-    if (arg === 'tour') {
-      await startTour($)
-      return { text: 'headroom: tour started' }
-    }
-    if (arg === 'skip') {
-      await endTour($, 'Tour skipped. /headroom tour runs it again.')
-      return { text: 'headroom: tour skipped' }
-    }
+  on('command.run', { command: 'headroom' }, async $ => {
     // asked for: the pane takes the keys, the ring on the first row, so Enter does it at once
     await $.ui.open({ id: PANE, title: 'headroom', columns: COLUMNS, focus: true })
     return { text: `headroom: pane open · ↑↓ move, Enter acts, Esc back to the prompt · ${KEY} from the prompt` }
@@ -297,14 +582,13 @@ export const register: Register = on => {
     return {}
   })
 
-  // the ring: remember which row holds it, so the row draws its own accent and › marker
   on('ui.focus', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     const result = await next(e)
     await update($, focused, () => e.element ?? null)
     return result
   })
 
-  // up/down walk the action rows (and only them): one column, one axis
+  // up/down walk the rows (actions, then the menu): one column, one axis
   on('ui.key', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     if ((e.key !== 'up' && e.key !== 'down') || e.ctrl || e.meta || e.shift || !rowKeys.length) return next(e)
     const at = rowKeys.indexOf((await read($, focused)) ?? '')
@@ -315,175 +599,88 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const real = await read($, view)
-    const v = shown(real)
-    const inTour = real.tour !== null
-    const W = Math.max(24, (e.props.bodyColumns ?? COLUMNS) - 1)
-    const mode = modeOf(v)
-    const steps = v.plan?.steps ?? []
-    const done = steps.filter(s => s.done).length
-    const enough = isEnough(steps)
-    const cur = steps[v.cursor]
-    const asked = steps.findIndex(s => s.maybeDone && !s.done)
-    const press = (label: string) => `Pressed ${label} in headroom`
-    const blank = () => <Text> </Text>
-    const noop = () => $.ui.toast(`In the tour only ${KEYCAP} moves on.`)
-
-    // actions: one per row, primary first. Up/down walk them, Enter presses, ^G fires the first.
-    // The row holding the ring gets a › marker and accent text, which the terminal's focus inverts
-    // into an accent ground (a background of our own would be inverted to black). Secondaries are muted.
+    const v = await read($, view)
+    const W = Math.max(30, (e.props.bodyColumns ?? COLUMNS) - 1)
+    const m = model($, v)
+    const screen = screenOf(v)
     const ring = e.props.isFocused ? await read($, focused) : null
-    // once a row has acted the ring goes back to the first row, so a second Enter never repeats a tick
+    const blank = (k: string) => <Text key={k}> </Text>
+    // two ends of one row: the left clipped so the right always shows
+    const lr = (k: string, l: Line) => {
+      const right = l.right ?? ''
+      const left = pad(l.left, W - right.length - (right ? 1 : 0))
+      return (
+        <Text key={k}>
+          <Text color={l.color} dimColor={l.dim} bold={l.bold}>
+            {left}
+          </Text>
+          {right ? <Text color={l.rightColor}>{` ${right}`}</Text> : null}
+        </Text>
+      )
+    }
+    // once an action has run the ring goes back to the first row, so a second Enter never repeats a tick
     // (after the press settles: the engine puts the ring back on the pressed row as the press ends)
-    const act = async (onPress: () => unknown) => {
-      await onPress()
+    const after = async (run: () => unknown) => {
+      await run()
       $.clock.after(50, () => void ringTo($, 'main'))
     }
     const drawn: string[] = []
-    const row = (key: string, label: string, onPress: () => unknown, opts: { primary?: boolean; hint?: string } = {}) => {
+    // the row holding the ring gets a › and accent text, which the terminal's focus inverts into an accent ground
+    const row = (key: string, text: string, onPress: () => unknown, opts: { isPrimary?: boolean; isHere?: boolean } = {}) => {
       drawn.push(key)
       const isOn = ring === key
-      const hint = opts.hint ?? ''
-      const text = `${isOn ? '›' : ' '} ${pad(label, W - 4 - hint.length)} ${hint} `
+      const hint = opts.isPrimary ? KEYCAP : ''
       return (
-        <Button key={key} plain label={label} autoFocus={opts.primary ? true : undefined} onPress={opts.primary ? onPress : () => act(onPress)}>
-          <Text color={isOn || opts.primary ? ACCENT : MUTED} bold={isOn || opts.primary}>
-            {text}
+        <Button key={key} plain label={text.trim()} autoFocus={opts.isPrimary ? true : undefined} onPress={onPress}>
+          <Text color={isOn || opts.isPrimary ? ACCENT : opts.isHere ? undefined : MUTED} bold={isOn || opts.isPrimary || opts.isHere}>
+            {`${pad(`${isOn ? '›' : ' '}${text}`, W - hint.length - 1)}${hint} `}
           </Text>
         </Button>
       )
     }
-    const main = (label: string) => row('main', label, () => mainAction($, press(label)), { primary: true, hint: KEYCAP })
-    const other = (key: string, label: string, onPress: () => unknown) => row(key, label, inTour ? noop : onPress)
-
-    let title = ''
-    let titleColor: string = ACCENT
-    let detail = ''
-    let hint = ''
-    let buttons: ReturnType<typeof row>[] = []
-    if (mode === 'empty') {
-      title = 'No plan yet.'
-      detail = 'The agent breaks the work into 3–7 steps.'
-      buttons = [main('Break into steps')]
-    } else if (mode === 'alldone') {
-      title = `All ${steps.length} steps done ✓`
-      titleColor = 'success'
-      buttons = [main('Plan the next piece')]
-    } else if (mode === 'draft') {
-      title = `The agent proposes ${steps.length} steps`
-      detail = 'Accept, or say what to change.'
-      const drop = async () => {
-        await $.fs.remove(planPath(v)).catch(() => {})
-        await load($)
-      }
-      buttons = [main('Accept'), other('fix', 'Change it in chat', () => $.prompt.fill({ text: 'Fix the plan: ' })), other('drop', 'Drop the plan', drop)]
-    } else if (mode === 'confirm') {
-      title = `Step ${asked + 1} looks done`
-      detail = steps[asked]?.t ?? ''
-      hint = 'The agent proposes, you tick.'
-      const notYet = () => v.plan && writePlan($, v, { ...v.plan, steps: steps.map((s, k) => (k === asked ? { ...s, maybeDone: false } : s)) })
-      buttons = [main('Yes, done ✓'), other('notyet', 'Not yet', notYet)]
-    } else if (mode === 'long') {
-      title = 'Long time no see'
-      detail = `Done ${done} of ${steps.length}. The plan may be stale.`
-      buttons = [
-        main('Check the plan'),
-        other('resume', 'Continue as is', () => update($, view, old => ({ ...old, isResumed: true }))),
-        other('pause', 'Not today', () => v.plan && writePlan($, v, { ...v.plan, status: 'paused' })),
-      ]
-    } else if (mode === 'paused') {
-      title = 'Paused.'
-      titleColor = MUTED
-      detail = 'Nothing is waiting on you.'
-      buttons = [main('Continue')]
-    } else if (mode === 'back') {
-      title = `Welcome back · ${fmtGap(v.gapMs ?? 0)}`
-      detail = done ? `Done: ${doneList(v).join(', ')}` : 'Nothing done yet. That is fine.'
-      hint = 'A look step: it changes nothing.'
-      buttons = [main('Show what works'), other('straight', `Straight to step ${v.cursor + 1}`, () => update($, view, old => ({ ...old, isResumed: true })))]
-    } else if (enough) {
-      title = 'Enough for today ✓'
-      titleColor = 'success'
-      detail = `If you have energy: ${cur?.t ?? ''}`
-      buttons = [main('Start'), other('stop', 'That’s it for today', () => v.plan && writePlan($, v, { ...v.plan, status: 'paused' }))]
-    } else {
-      title = `▶ ${cur?.first ?? ''}`
-      detail = cur?.t ?? ''
-      const isAway = v.gapMs !== null && v.gapMs >= 20 * MIN
-      hint = isAway ? `Away ${fmtGap(v.gapMs ?? 0)}. Where you stopped is below.` : v.running === v.cursor ? 'Sent. Press again to resend.' : cur?.kind === 'look' ? 'A look step: it changes nothing.' : 'A do step: it lands in your prompt.'
-      buttons = [
-        main(v.running === v.cursor ? 'Again' : 'Start'),
-        other('other', 'Skip to the next step', () => update($, view, old => ({ ...old, cursor: fixCursor(old.plan, old.cursor + 1) }))),
-        other('tick', 'Mark it done ✓', () => tick($, v.cursor)),
-      ]
-    }
-
-    // ---- progress, the plan, where you stopped: each drawn only when it has something to say ----
-    const barW = Math.max(8, W - 8)
-    const full = steps.length ? Math.round((done / steps.length) * barW) : 0
-    const left = steps.filter(s => s.base && !s.done).length
-    const hasBar = steps.length > 0 && mode !== 'draft'
-    const caption = !hasBar ? '' : enough ? 'the day’s minimum is done' : left ? `to “enough”: ${left} more` : ''
-    if (inTour) buttons.push(row('skip', 'Skip the tour', () => endTour($, 'Tour skipped. /headroom tour runs it again.')))
-
-    // marks ✓ ▶ · (draft: numbers), ● must today / ○ if energy
-    const list = steps.map((s, i) => {
-      const isCur = mode !== 'draft' && i === v.cursor
-      const mark = mode === 'draft' ? `${i + 1}` : s.done ? '✓' : isCur ? '▶' : '·'
-      return (
-        <Text color={isCur ? ACCENT : undefined} dimColor={!!s.done}>
-          {pad(`${mark} ${s.t}${i === v.running ? ' · sent' : ''}`, W - 3)}
-          <Text color={s.base ? (isCur ? ACCENT : undefined) : MUTED}>{`  ${s.base ? '●' : '○'}`}</Text>
-        </Text>
-      )
-    })
+    const acts = m.acts.slice(0, 3).map((a, i) => row(a.key, ` ${a.label}`, i === 0 ? a.run : () => after(a.run), { isPrimary: i === 0 }))
+    const menu: [Screen, string][] = [
+      ['plan', v.plan ? `My plan ${v.plan.steps.filter(s => s.done).length}/${v.plan.steps.length}` : 'My plan · none yet'],
+      ['today', 'Today'],
+      ['chat', `Headroom chat${v.chats?.some(c => c.isHeadroom) ? ' ●' : ''}`],
+      ['onb', `Onboarding ${onbDone(v)}/7${onbDone(v) === 7 ? ' ✓' : ''}`],
+    ]
+    const menuRows = menu.map(([s, label]) => row(`menu-${s}`, `${s === screen ? '●' : '○'} ${label}`, goTo($, s), { isHere: s === screen }))
+    const isShifted = drawn.join() !== rowKeys.join()
     rowKeys = drawn
-    // the row holding the ring went away (its press changed the mode): put the ring on the first row
+    // the row holding the ring went away (its press changed the screen): put the ring on the first row;
+    // rows came or went above it: put the engine's focus back on the ring's row, so Enter presses what 203a marks
     if (e.props.isFocused && drawn.length && !drawn.includes(ring ?? '')) void ringTo($, drawn[0] ?? 'main')
-    // how to drive it by keys, under the rows it drives; one row either way
-    const keys = e.props.isFocused ? '↑↓ move · Enter acts · Esc: to the prompt' : `ctrl+x tab: into the pane · ${KEYCAP}: row 1`
+    else if (e.props.isFocused && ring && isShifted) void ringTo($, ring)
+    const barW = W - 7
+    const full = m.total ? Math.round((m.have / m.total) * barW) : 0
+    const keys = e.props.isFocused ? '↑↓ move · Enter acts · Esc: the prompt' : `ctrl+x tab: into the pane · ${KEYCAP}: row 1`
 
+    // 24 rows, always: the frame never moves, only the slots fill
     return (
-      <Box flexDirection="column">
+      <Box flexDirection="column" height={24}>
+        {lr('head', { left: 'headroom', right: clip(m.ctx, W - 12), color: ACCENT, bold: true, rightColor: MUTED })}
         <Text>
-          <Text color={ACCENT} bold>
-            headroom
-          </Text>
-          <Text dimColor>{` · ${clip(v.project, W - 22)}`}</Text>
-          {inTour ? <Text color={ACCENT}>{`  · tour ${(real.tour ?? 0) + 1}/4`}</Text> : null}
+          <Text color={m.have === m.total && m.total ? 'success' : ACCENT}>{'█'.repeat(full)}</Text>
+          <Text color={MUTED}>{'░'.repeat(barW - full)}</Text>
+          {`${m.have}/${m.total}`.padStart(7)}
         </Text>
+        {blank('b1')}
+        <Text color={m.titleColor} bold>
+          {clip(m.title, W) || ' '}
+        </Text>
+        <Text>{clip(m.d1, W) || ' '}</Text>
+        <Text dimColor>{clip(m.d2, W) || ' '}</Text>
+        {blank('b2')}
+        {[0, 1, 2].map(i => acts[i] ?? blank(`a${i}`))}
+        {blank('b3')}
+        {Array.from({ length: LIST_ROWS }, (_, i) => {
+          const l = m.list[i]
+          return l ? lr(`l${i}`, l) : blank(`l${i}`)
+        })}
         <Text color={MUTED}>{'─'.repeat(W)}</Text>
-        {inTour
-          ? wrap(TOUR_SAYS[real.tour ?? 0] ?? '', W - 2, 3).map(t => (
-              <Text>
-                <Text color={ACCENT}>▍</Text> {t || ' '}
-              </Text>
-            ))
-          : null}
-        {inTour ? blank() : null}
-        <Text color={titleColor} bold>
-          {clip(title, W) || ' '}
-        </Text>
-        {detail ? <Text>{clip(detail, W)}</Text> : null}
-        {hint ? <Text dimColor>{clip(hint, W)}</Text> : null}
-        {blank()}
-        {buttons}
+        {menuRows}
         <Text dimColor>{clip(keys, W)}</Text>
-        {blank()}
-        {hasBar ? (
-          <Text>
-            <Text color={enough ? 'success' : ACCENT}>{'█'.repeat(full)}</Text>
-            <Text color={MUTED}>{'░'.repeat(barW - full)}</Text>
-            {`${done}/${steps.length}`.padStart(8)}
-          </Text>
-        ) : null}
-        {caption ? <Text dimColor>{caption}</Text> : null}
-        {hasBar ? blank() : null}
-        {list}
-        {steps.length ? <Text dimColor>● must today   ○ if energy</Text> : null}
-        {steps.length ? blank() : null}
-        {v.lastPrompt ? <Text dimColor>stopped at</Text> : null}
-        {v.lastPrompt ? <Text>{`“${clip(v.lastPrompt, W - 2)}”`}</Text> : null}
       </Box>
     )
   })

@@ -1,7 +1,7 @@
 {
   "name": "headroom",
   "description": "Working-memory companion: a side pane with one first step and one key, plus where you stopped, a status line and structured reports",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "author": {
     "name": "gorazdo"
   },

@@ -16,7 +16,8 @@ function xterm(n) {
   const k = n - 16, f = v => (v ? 55 + v * 40 : 0)
   return `rgb(${f(Math.floor(k / 36))},${f(Math.floor(k / 6) % 6)},${f(k % 6)})`
 }
-const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+// block glyphs come from a fallback font in the browser, wider than a cell: pin each to one cell
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/[░█▁▂▃▄▅▆▇●○◆▶✓›‖]/g, c => `<span style="display:inline-block;width:1ch;text-align:center">${c}</span>`)
 
 // one line of SGR-coloured text to spans; the state carries across lines as tmux emits it
 function line(text, st) {
@@ -67,7 +68,8 @@ for (const file of readdirSync(dir).filter(f => f.endsWith('.ansi')).sort()) {
   const raw = readFileSync(`${dir}/${file}`, "utf8")
   const lines = raw.replace(/\n$/, '').split('\n')
   const grounds = {}
-  for (const [, n] of raw.matchAll(/\x1b\[48;5;(\d+)m/g)) grounds[n] = (grounds[n] ?? 0) + 1
+  // greys only: a coloured row (a selection, a banner) is never the ground
+  for (const [, n] of raw.matchAll(/\x1b\[48;5;(\d+)m/g)) if (Number(n) >= 232 || [0, 7, 15, 16].includes(Number(n))) grounds[n] = (grounds[n] ?? 0) + 1
   const ground = Number(Object.entries(grounds).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 235)
   BG = xterm(ground)
   FG = ground >= 244 || (ground >= 7 && ground <= 15 && ground !== 8) ? '#1f1f1f' : '#d4d4d4'
@@ -82,7 +84,8 @@ for (const file of readdirSync(dir).filter(f => f.endsWith('.ansi')).sort()) {
   // the pane: from the column of its "headroom ·" header to the right edge, cut as text (each line's
   // SGR codes kept, the cells left of it dropped), so a wide glyph in the chat cannot shift a row
   const plain = lines.map(l => l.replace(/\x1b\[[0-9;:]*m/g, ''))
-  const col = Math.min(...plain.map(l => l.indexOf('headroom · ')).filter(i => i > 0))
+  // the pane header sits right after the dock border; a toast or a list row can read "headroom" too
+  const col = Math.max(...plain.map(l => l.search(/│headroom {2,}\S/) + 1).filter(i => i > 0))
   if (Number.isFinite(col)) {
     const cut = l => {
       let seen = 0
