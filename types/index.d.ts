@@ -17,7 +17,19 @@ export type Onboarding = Plan & {
   startedAt: string
 }
 // one chat from `claude agents --json`
-export type Chat = { id: string; name: string; label: string; isWaiting: boolean; isHeadroom: boolean }
+export type Chat = {
+  id: string
+  sessionId: string // the log's session_id, for "last touched"
+  name: string
+  at: number | null // startedAt; null when claude agents does not say
+  state: string // as claude agents says it, a blocked one as "idle"
+  label: string // what the pane prints: waiting on you · old · the state
+  isHeadroom: boolean
+  isBlocked: boolean // stopped to ask the owner (never the Headroom chat)
+  isWaiting: boolean // blocked and touched within a day: this counts as waiting on you
+  isStale: boolean // blocked and untouched for over a day: never counted, never marked
+  quietDays: number
+}
 // counted from the log and the plans; null where there is no data yet (drawn as —)
 export type Stats = {
   prompts: number

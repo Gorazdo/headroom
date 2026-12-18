@@ -3,9 +3,15 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Chat, Handoff, Onboarding, Parked, Plan, Screen, Stats, Step, View, Waiting } from '../types'
 
-// The side pane, a fixed frame of FRAME rows in a round border: header, bar, a body of BODY rows
-// (NOW · WAITING ON YOU · the list, or a card), PARKED, the one feedback line, a 4-row menu
-// (my plan, today, the Headroom chat, onboarding), the keys line. Only the slots change.
+// The side pane: two frames, one under the other, their sections always in the same order.
+//   THIS PROJECT  (teal frame)  the plan's name, the bar, NOW, PLAN: files kept per project folder
+//   EVERYWHERE    (quiet frame) WAITING ON YOU, PARKED, TODAY, the menu: one data dir for every chat,
+//                               so this frame reads the same in every session
+// The calm rule (0.4.1): NOW and the bar are loud, the rest is quiet. One accent colour, on the current
+// thing only; no warning colour for a normal state; no count shown twice on one screen.
+// Height: the pane reads its room (e.props.scroll.bodyRows) and layout() gives each section a fixed
+// number of rows for that room, so within one terminal size nothing moves. A short room folds the
+// sections from the bottom up to their titled rule with a one-line count; NOW and the bar fold last.
 // It reads the activity log the bash hooks write and the files the agent writes, every 2 s.
 // Zero tokens: nothing here calls a model; a prompt goes out only on a press.
 
@@ -14,17 +20,14 @@ const PANE = 'headroom'
 // ctrl+g from the prompt. It is Claude Code's "open in editor"; headroom takes it.
 // A chord such as ctrl+x h never reaches a plugin's ui.key hook.
 const KEY = 'ctrl+g'
-const KEYCAP = '^G'
+const KEYCAP = 'ctrl+g'
 // Theme keys, so the pane follows the person's theme. planMode is the theme's teal: headroom's accent.
 const ACCENT = 'planMode'
 const MUTED = 'inactive'
-const WARN = 'warning'
 const COLUMNS = 42
 const LIST_ROWS = 7
-const BODY = 22 // NOW 7 · blank · WAITING 5 · blank · list 8
-const PARK_ROWS = 3
+const INLINE_ROWS = 24 // above the prompt in a narrow window: the short form
 const LINE = COLUMNS - 5 // the text width inside the frame: border and padding
-const FRAME = 2 + 3 + BODY + 1 + PARK_ROWS + 1 + 1 + 4 + 1 // border, head+bar+blank, body, parked, fb, rule, menu, keys
 const MIN = 60_000
 const H = 60 * MIN
 const D = 24 * H
@@ -36,7 +39,7 @@ const EMPTY: View = {
   gapMs: null, lastPrompt: null, cursor: 0, running: -1, isResumed: false, screen: null, explain: 0,
   waiting: [], parked: [], handoff: null, card: null, fb: '',
 }
-const view = atom({ plugin: 'headroom', key: 'view' } as const, EMPTY, { shape: 'view-4' })
+const view = atom({ plugin: 'headroom', key: 'view' } as const, EMPTY, { shape: 'view-5' })
 // which row holds the pane's ring, as ui.focus last reported it
 const focused = atom({ plugin: 'headroom', key: 'focused' } as const, null as string | null)
 // the focusable rows in drawing order, for up/down; the render writes it
@@ -53,8 +56,13 @@ const onbPath = (v: View) => `${v.dir}/ladders/_onboarding.json`
 const waitingPath = (v: View) => `${v.dir}/waiting.json`
 const parkedPath = (v: View) => `${v.dir}/parked.json`
 const handoffPath = (v: View) => `${v.dir}/handoff/${v.project.replace(/[^\w.-]/g, '_')}.json`
-// the one reserved line: what the last press did
-const say = ($: $, fb: string) => update($, view, old => ({ ...old, fb }))
+// the one reserved line: what the last press did. It blanks itself: a line that stays reads as a state.
+let said = 0
+const say = async ($: $, fb: string) => {
+  const n = ++said
+  await update($, view, old => ({ ...old, fb }))
+  $.clock.after(8000, () => void (n === said && update($, view, old => ({ ...old, fb: '' }))))
+}
 // words to lines of at most n cells, a word longer than n cut
 function wrap(s: string, n: number): string[] {
   const out: string[] = []
@@ -70,6 +78,8 @@ function wrap(s: string, n: number): string[] {
 const fmtGap = (ms: number) =>
   ms < H ? `${Math.floor(ms / MIN)} min` : ms < D ? `${Math.floor(ms / H)} h ${Math.floor((ms % H) / MIN)} min` : `${Math.floor(ms / D)} d ${Math.floor((ms % D) / H)} h`
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.max(1, n - 1))}…` : s)
+// a name cut at a word, never mid-word, and never ending on a dash or a comma
+const clipWord = (s: string, n: number) => (s.length > n ? `${(wrap(s, n - 1)[0] ?? '').replace(/[\s—–,:;·|-]+$/, '')}…` : s)
 const pad = (s: string, n: number) => clip(s, n).padEnd(n)
 const readJson = async ($: $, path: string): Promise<any> => {
   try {
@@ -109,7 +119,7 @@ const ONB_HOW = ['', '', 'Four short screens. Nothing is sent.', 'Ticks when the
 const EXPLAIN: [string, string, string][] = [
   ['Hooks write a log', 'Each prompt and stop adds one line to', '~/.claude/headroom/activity.jsonl.'],
   ['Plans live beside it', 'The agent writes ladders/<project>.json.', 'This onboarding is a plan there too.'],
-  ['The pane reads both', 'Every 2 s, no model. ^G presses row 1;', 'a prompt leaves only when you press.'],
+  ['The pane reads both', 'Every 2 s, no model. ctrl+g presses', 'the first row; nothing else sends.'],
   ['The Headroom chat asks', 'A background chat in your ← list. It', 'reads the same files when you ask it.'],
 ]
 const onbDone = (v: View) => (v.onb?.steps ?? []).filter(s => s.done).length
@@ -142,7 +152,7 @@ async function tickOnb($: $, which: number[], quiet = false) {
   if (!fresh.length) return
   for (const i of fresh) onb.steps[i] = { ...onb.steps[i], done: true, doneAt: now }
   await $.fs.write(onbPath(v), JSON.stringify(onb, null, 2) + '\n')
-  if (!quiet) await say($, `✓ onboarding ${onb.steps.filter((s: Step) => s.done).length}/7 · ${ONB[fresh.at(-1) ?? 0]}`)
+  if (!quiet) await say($, `✓ onboarding: ${ONB[fresh.at(-1) ?? 0]}`)
 }
 
 // ---- reading the disk ----
@@ -212,12 +222,14 @@ async function load($: $): Promise<void> {
   const handoff: Handoff | null =
     h && typeof h.leftOff === 'string' && typeof h.next === 'string' ? { ...h, ageMs: Math.floor(Math.max(0, now - Date.parse(h.at)) / MIN) * MIN } : null
   stats.parked = parked.length
-  const card = v.card && waitsOf({ ...v, waiting }).some(x => x.id === v.card) ? v.card : null
+  // a blocked chat is "waiting on you" only while fresh: its last line in the log, else its start
+  const chats = v.chats?.map(c => aged(c, now, rows.findLast(r => r.session_id === c.sessionId)?.t ?? 0)) ?? null
+  const card = v.card && waitsOf({ ...v, waiting, chats }).some(x => x.id === v.card) ? v.card : null
 
-  const next = { plan, onb, hasAnyPlan: plans.length > 0, stats, gapMs, lastPrompt, cursor, isResumed, waiting, parked, handoff, card }
-  const old = { plan: v.plan, onb: v.onb, hasAnyPlan: v.hasAnyPlan, stats: v.stats, gapMs: v.gapMs, lastPrompt: v.lastPrompt, cursor: v.cursor, isResumed: v.isResumed, waiting: v.waiting, parked: v.parked, handoff: v.handoff, card: v.card }
+  const next = { plan, onb, hasAnyPlan: plans.length > 0, stats, gapMs, lastPrompt, cursor, isResumed, waiting, parked, handoff, card, chats }
+  const old = { plan: v.plan, onb: v.onb, hasAnyPlan: v.hasAnyPlan, stats: v.stats, gapMs: v.gapMs, lastPrompt: v.lastPrompt, cursor: v.cursor, isResumed: v.isResumed, waiting: v.waiting, parked: v.parked, handoff: v.handoff, card: v.card, chats: v.chats }
   if (JSON.stringify(next) === JSON.stringify(old)) return
-  $.ui.status(statusLine(await update($, view, old => ({ ...old, ...next }))))
+  await update($, view, old => ({ ...old, ...next }))
 }
 
 // only what the log and the plans hold; an estimate is marked ≈ when drawn, a missing number is null
@@ -254,23 +266,28 @@ function countStats(rows: Row[], plans: Plan[], now: number): Stats {
 
 // `claude agents --json`: the chats the ← list shows. Read on start, on opening Today or the chat
 // screen, and every 30 s while one of those is shown; a process, never a model turn.
-const chatState = (a: any, isHeadroom: boolean) => {
-  const isWaiting = a.state === 'blocked' && !isHeadroom
-  return { isHeadroom, isWaiting, label: isWaiting ? 'waiting on you' : a.state === 'blocked' ? 'idle' : String(a.state ?? a.status ?? '') }
+// Stale: blocked and untouched for over a day. Such a chat is not "waiting on you": it is never counted
+// and never marked, only named in one dim line when there is a row to spare. An unknown age is fresh.
+function aged(c: Chat, now: number, touchedAt: number): Chat {
+  const at = Math.max(c.at ?? 0, touchedAt)
+  const quietMs = at ? Math.max(0, now - at) : 0
+  const isStale = c.isBlocked && quietMs >= D
+  return { ...c, isWaiting: c.isBlocked && !isStale, isStale, quietDays: Math.floor(quietMs / D), label: isStale ? 'old' : c.isBlocked ? 'waiting on you' : c.state }
 }
 async function refreshChats($: $) {
   let chats: Chat[] | null = null
+  const now = await $.clock.now()
   try {
     const { exitCode, stdout } = await $.process.run(['claude', 'agents', '--json'], { timeoutMs: 15_000 })
     const list = exitCode === 0 ? JSON.parse(stdout) : null
     if (Array.isArray(list))
-      chats = list.map((a: any) => ({
-        id: String(a.id ?? a.sessionId ?? ''),
-        name: String(a.name ?? a.id ?? '?'),
+      chats = list.map((a: any) => {
         // background chats say `state` (blocked = waiting on you), open ones `status`; the Headroom
         // chat is blocked too until you write to it, but it waits on nothing
-        ...chatState(a, a.name === CHAT_NAME && a.kind === 'background' && !['stopped', 'done', 'failed'].includes(a.state)),
-      }))
+        const isHeadroom = a.name === CHAT_NAME && a.kind === 'background' && !['stopped', 'done', 'failed'].includes(a.state)
+        const raw = { id: String(a.id ?? a.sessionId ?? ''), sessionId: String(a.sessionId ?? ''), name: String(a.name ?? a.id ?? '?'), at: Number(a.startedAt) || null, isHeadroom, isBlocked: a.state === 'blocked' && !isHeadroom }
+        return aged({ ...raw, state: a.state === 'blocked' ? 'idle' : String(a.state ?? a.status ?? ''), label: '', isWaiting: false, isStale: false, quietDays: 0 }, now, 0)
+      })
   } catch {}
   await update($, view, old => ({ ...old, chats }))
   await load($)
@@ -297,17 +314,19 @@ async function stopChat($: $) {
   await refreshChats($)
 }
 
-const extra = (v: View) => {
-  const n = waitsOf(v).length
-  return `${n ? ` · ◆ ${n} waiting on you` : ''}${v.parked.length ? ` · ${v.parked.length} parked` : ''}`
-}
+// the quiet line under the prompt, in every session with or without the pane: where this project
+// stands, and a count only when something fresh waits (that count is the same in every chat)
 function statusLine(v: View): string {
   const steps = v.plan?.steps ?? []
-  const cur = steps[v.cursor]
-  if (!v.plan) return (v.onb && onbNext(v) >= 0 ? `onboarding ${onbDone(v)}/7 · ${KEY}` : `no plan · ${KEY}`) + extra(v)
-  if (v.plan.status === 'draft') return `draft plan · ${KEY} accepts` + extra(v)
-  if (steps.some(s => s.maybeDone && !s.done)) return `confirm ✓? · ${KEY}` + extra(v)
-  return (cur ? `▶ ${v.cursor + 1}/${steps.length} ${cur.t}` : `✓ ${steps.filter(s => s.done).length}/${steps.length}`) + extra(v)
+  const asked = steps.find(s => s.maybeDone && !s.done)
+  const n = waitsOf(v).length
+  const here = !v.plan
+    ? v.onb && onbNext(v) >= 0 ? 'onboarding' : 'no plan yet'
+    : v.plan.status === 'draft' ? 'a draft plan to look at'
+    : v.plan.status === 'paused' ? 'paused'
+    : asked ? `${asked.t}: done?`
+    : steps[v.cursor]?.t ?? 'all steps done'
+  return `headroom · ${here}${n ? ` · ${n} waiting` : ''}`
 }
 
 async function writePlan($: $, v: View, plan: Plan) {
@@ -344,8 +363,8 @@ async function tick($: $, i: number) {
   await update($, view, old => ({ ...old, running: -1, cursor: i }))
   await writePlan($, v, { ...v.plan, steps })
   // "enough" is said once: on the tick that completes the minimum
-  const said = !!steps[i]?.base && isEnough(steps)
-  await say($, `✓ ${steps.filter(s => s.done).length}/${steps.length}${said ? ' · enough for today' : ''}`)
+  const isNowEnough = !!steps[i]?.base && isEnough(steps)
+  await say($, `✓ done${isNowEnough ? ' · enough for today' : ''}`)
 }
 
 // ---- park it: a stray thought to parked.json, no prompt sent, no model call, the step unchanged ----
@@ -358,8 +377,7 @@ async function park($: $, text: string) {
   const parked = [{ text: thought, at, project: v.project }, ...v.parked]
   await $.fs.write(parkedPath(v), JSON.stringify(parked, null, 2) + '\n')
   await update($, view, old => ({ ...old, parked }))
-  await say($, `✓ parked · ${parked.length} kept · step unchanged`)
-  $.ui.status(statusLine(await read($, view)))
+  await say($, '✓ parked · your step is unchanged')
 }
 
 // ctrl+p: what is typed in the prompt box is parked and the box emptied; an empty box (or a
@@ -381,8 +399,8 @@ async function parkDraft($: $) {
 function waitsOf(v: View): Waiting[] {
   const sessions = (v.chats ?? []).filter(c => c.isWaiting).map(c => ({
     id: `session-${c.id}`,
-    title: `${c.name} is blocked`,
-    why: 'A background chat waits on your answer.',
+    title: `${clipWord(c.name, 18)} needs an answer`,
+    why: 'A background chat stopped to ask you.',
     rec: 'the agent reads it, says what it needs',
     send:
       `headroom: the background chat "${c.name}" (${c.id}) is blocked, waiting on me. Read its last turn with ` +
@@ -422,18 +440,94 @@ const goTo = ($: $, screen: Screen) => async () => {
 
 // ---- what each screen shows: one model for the drawing and for ctrl+g ----
 
-type Act = { key: string; label: string; run: () => unknown; right?: string; mark?: string }
-type Line = { left: string; mark?: string; right?: string; color?: string; rightColor?: string; dim?: boolean; bold?: boolean }
-// one row of the body: a titled rule, a line, or a row that acts
-type Item = { rule: string; right?: string } | { act: Act } | Line
-type Model = { ctx: string; top: string; topRight?: string; title: string; titleColor: string; d1: string; d2: string; acts: Act[]; listRule: string; listRight?: string; list: Line[]; card: Item[] | null; have: number; total: number }
+type Act = { key: string; label: string; run: () => unknown; right?: string }
+type Line = { left: string; right?: string; color?: string; rightColor?: string; dim?: boolean; bold?: boolean }
+// one row of the body: a titled rule (loud = the accent, for NOW alone), a line, or a row that acts
+type Item = { rule: string; right?: string; isLoud?: boolean } | { act: Act } | Line
+// scope/where: the top frame's heading, the true home of what it shows. isWide: this screen needs the
+// list's full rows (a card, a draft to review, Today, the chats), so the lower frame folds to its rules.
+type Model = { scope: string; where: string; ctx: string; count: string; top: string; topRight?: string; title: string; titleColor: string; d1: string; d2: string; isOneText?: boolean; acts: Act[]; listRule: string; listRight?: string; list: Line[]; at?: number; note?: string; fold?: string; card: Item[] | null; isWide: boolean; bar: ('done' | 'here' | 'todo')[] }
+
+// The rows each section gets in a room of R rows. The same R gives the same rows whatever the data,
+// so nothing moves within one terminal size. Read top to bottom it is what a taller pane gains; read
+// bottom to top it is what a shorter one folds first. NOW's title, its first action, Start and the bar
+// are in the base and never fold.
+type Layout = { acts: number; first: number; menu: number; plan: number; wait: number; parked: number; today: number; gap: number; tail: number }
+const BASE = 18 // two frames 4 · heading, name, bar 3 · NOW 4 · PLAN 1 · heading 1 · three rules 3 · feedback, keys 2
+const GROW: [keyof Layout, number, number][] = [
+  // [what, its rows now, the cost]
+  ['acts', 3, 2], // Mark it done, Park a thought
+  ['wait', 2, 2], // early: a waiting item must be reachable
+  ['plan', 3, 3],
+  ['first', 2, 1],
+  ['parked', 1, 1],
+  ['today', 1, 1],
+  ['gap', 1, 5], // a blank row between sections: air before more rows
+  ['menu', 4, 4], // Today and the waiting rows are on the page already; the menu is for the rarer screens
+  ['plan', LIST_ROWS, 4],
+  ['wait', 4, 2],
+  ['parked', 3, 2],
+  ['today', 3, 2],
+  ['today', 6, 3],
+]
+function layout(rows: number): Layout {
+  // under BASE the feedback and keys lines go too; under that the engine scrolls the pane
+  const l: Layout = { acts: 1, first: 1, menu: 0, plan: 0, wait: 0, parked: 0, today: 0, gap: 0, tail: rows >= BASE ? 2 : 0 }
+  let spare = rows - BASE
+  for (const [k, to, cost] of GROW) {
+    if (cost > spare) break
+    l[k] = to
+    spare -= cost
+  }
+  return l
+}
+// a card in fewer rows: blank rows go first, then the dim ones, then plain lines; a rule or an action never
+function fit(items: Item[], n: number): Item[] {
+  const out = [...items]
+  const drop = (isIt: (it: Item) => boolean) => {
+    for (let i = out.length - 1; i >= 0 && out.length > n; i--) if (isIt(out[i] ?? { left: '' })) out.splice(i, 1)
+  }
+  drop(it => 'left' in it && !it.left.trim() && !it.right)
+  drop(it => 'left' in it && !!it.dim)
+  drop(it => 'left' in it)
+  return out.slice(0, n)
+}
+// the numbers of Today, one per row, the most telling first: the pane shows as many as it has rows for
+function todayLines(v: View): Line[] {
+  const s = v.stats
+  const dash = (n: number | null | undefined, f: (n: number) => string = String) => (n === null || n === undefined ? '—' : f(n))
+  const max = Math.max(1, ...(s?.week ?? []))
+  const spark = (s?.week ?? []).map(n => (n ? '▁▂▃▄▅▆▇█'[Math.min(7, Math.floor((n / max) * 7.99))] : '·')).join('')
+  return [
+    { left: 'prompts today', right: dash(s?.prompts) },
+    { left: 'active', right: dash(s?.activeMs, n => `≈ ${fmtGap(n)}`) },
+    { left: 'since last pause', right: dash(s?.sincePauseMs, n => (n < 0 ? 'on a pause' : fmtGap(n))) },
+    { left: 'chats · projects today', right: s ? `${s.chats} · ${s.projects}` : '—' },
+    { left: 'steps this week', right: dash(s?.weekDone) },
+    { left: `this week  ${spark || '·······'}`, right: 'prompts a day' },
+  ]
+}
 
 function model($: $, v: View): Model {
   const screen = screenOf(v)
   const steps = v.plan?.steps ?? []
   const done = steps.filter(s => s.done).length
-  const isPlanBar = screen !== 'onb' && !!v.plan
-  const m: Model = { ctx: screen === 'onb' ? 'onboarding' : v.plan?.title ?? v.project, top: 'NOW', title: '', titleColor: ACCENT, d1: '', d2: '', acts: [], listRule: screen === 'onb' ? 'ONBOARDING' : 'PLAN', list: [], card: null, have: isPlanBar ? done : onbDone(v), total: isPlanBar ? steps.length : 7 }
+  const isOnb = screen === 'onb'
+  // the bar's words say where you are, never "0 of 6 done": the count of ticks is the bar itself
+  const count = isOnb
+    ? onbNext(v) < 0 ? 'all 7 done ✓' : `step ${onbNext(v) + 1} of 7`
+    : !v.plan ? 'no plan yet'
+    : v.plan.status === 'draft' ? `${steps.length} steps · a draft`
+    : v.cursor < 0 ? (done === steps.length ? `all ${done} done ✓` : `${done} of ${steps.length} done`)
+    : `step ${v.cursor + 1} of ${steps.length}`
+  const m: Model = {
+    // onboarding is headroom's own plan, one for every project; a plan belongs to this project's folder
+    scope: isOnb ? 'ONBOARDING' : 'THIS PROJECT', where: isOnb ? 'once, for every project' : v.project,
+    ctx: isOnb ? 'Getting to know headroom' : v.plan?.title ?? 'No plan here yet', count,
+    top: 'NOW', title: '', titleColor: ACCENT, d1: '', d2: '', acts: [], listRule: isOnb ? 'STEPS' : 'PLAN', list: [], card: null, isWide: screen !== 'plan',
+    // the bar, a cell run per step: done, the one you are on, not yet. On step 1 it already shows a mark.
+    bar: (isOnb ? v.onb?.steps ?? [] : steps).map((s, i) => (s.done ? 'done' : i === (isOnb ? onbNext(v) : v.plan?.status === 'draft' ? -1 : v.cursor) ? 'here' : 'todo')),
+  }
   const act = (key: string, label: string, run: () => unknown, right?: string) => m.acts.push({ key, label, run, right })
   const consent = (label: string) => `Pressed ${label} in headroom`
   const breakdown = (label: string) => act('main', label, () => send($, breakdownPrompt(v), consent(label)))
@@ -449,8 +543,8 @@ function model($: $, v: View): Model {
     const why = wrap(w.why ?? 'The agent added it to waiting.json.', LINE - 2)
     const rec = wrap(w.rec, LINE - 2)
     m.card = [
-      { rule: 'WAITING ON YOU', right: `${at + 1} of ${waits.length}` },
-      { left: t[0] ?? '', mark: '◆', bold: true },
+      { rule: 'WAITING ON YOU' },
+      { left: `  ${t[0] ?? ''}`, bold: true },
       { left: `  ${t[1] ?? ''}`, bold: true },
       { left: `  ${why[0] ?? ''}`, dim: true },
       { left: `  ${why[1] ?? ''}`, dim: true },
@@ -461,8 +555,9 @@ function model($: $, v: View): Model {
       { left: '' },
       ...m.acts.map(a => ({ act: a })),
       { left: '' },
-      { left: 'Esc closes it, nothing sent', dim: true },
+      { left: '  esc closes it, nothing is sent', dim: true },
     ]
+    m.isWide = true
     return m
   }
 
@@ -473,7 +568,7 @@ function model($: $, v: View): Model {
         await update($, view, old => ({ ...old, explain: 0, screen: null }))
         await tickOnb($, [0, 1, 2, 3, 4, 5, 6], true)
         await load($)
-        await say($, 'Onboarding skipped. It stays in the menu.')
+        await say($, 'Onboarding skipped.')
       })
     if (v.explain > 0) {
       const [t, a, b] = EXPLAIN[v.explain - 1] ?? ['', '', '']
@@ -505,7 +600,7 @@ function model($: $, v: View): Model {
     } else if (next < 0) {
       m.title = 'Onboarding done ✓'
       m.titleColor = 'success'
-      m.d1 = 'It stays here, one row in the menu.'
+      m.d1 = 'That was all of it.'
       if (v.plan) act('main', 'Go to my plan', goTo($, 'plan'))
       else breakdown('Break my work into steps')
     } else {
@@ -524,34 +619,21 @@ function model($: $, v: View): Model {
       const isCur = i === next
       return { left: `${isDone ? '✓' : isCur ? '●' : '○'} ${t}`, color: isCur ? ACCENT : undefined, dim: isDone }
     })
-    m.listRight = `${onbDone(v)} of 7`
   } else if (screen === 'today') {
-    const s = v.stats
     m.top = 'TODAY'
+    m.topRight = 'everywhere'
     m.listRule = 'COUNTED'
     m.listRight = 'from the log'
-    m.title = 'Today with headroom'
+    m.title = 'Today, across every chat'
     m.d1 = 'Counted from the log on this Mac.'
     m.d2 = '≈ is an estimate, — is not measured.'
     act('main', v.plan ? 'Back to my plan' : 'Back to onboarding', goTo($, v.plan ? 'plan' : 'onb'))
-    const dash = (n: number | null | undefined, f: (n: number) => string = String) => (n === null || n === undefined ? '—' : f(n))
-    const max = Math.max(1, ...(s?.week ?? []))
-    const spark = (s?.week ?? []).map(n => (n ? '▁▂▃▄▅▆▇█'[Math.min(7, Math.floor((n / max) * 7.99))] : '·')).join('')
-    const waiting = v.chats ? v.chats.filter(c => c.isWaiting).length : null
-    m.list = [
-      { left: 'prompts today', right: dash(s?.prompts) },
-      { left: 'chats · projects today', right: s ? `${s.chats} · ${s.projects}` : '—' },
-      { left: 'active', right: dash(s?.activeMs, n => `≈ ${fmtGap(n)}`) },
-      { left: 'since last pause', right: dash(s?.sincePauseMs, n => (n < 0 ? 'on a pause' : fmtGap(n))) },
-      { left: 'chats waiting on you', right: dash(waiting), color: waiting ? 'warning' : undefined, rightColor: waiting ? 'warning' : undefined },
-      { left: 'steps this week · parked', right: `${dash(s?.weekDone)} · ${dash(s?.parked)}` },
-      { left: `this week  ${spark || '·······'}`, right: 'prompts a day', color: ACCENT, rightColor: MUTED },
-    ]
+    m.list = todayLines(v)
   } else if (screen === 'chat') {
     const mine = v.chats?.find(c => c.isHeadroom)
     m.top = 'HEADROOM CHAT'
+    m.topRight = 'everywhere'
     m.listRule = 'CHATS NOW'
-    m.listRight = 'claude agents'
     m.title = mine ? 'Headroom chat is running' : 'Headroom chat is not running'
     m.titleColor = mine ? 'success' : ACCENT
     m.d1 = mine ? 'In the prompt press ←, pick Headroom.' : 'One chat that knows all the others.'
@@ -567,7 +649,7 @@ function model($: $, v: View): Model {
     m.list = v.chats
       ? [
           { left: `${mine ? '●' : '○'} Headroom`, right: mine ? `companion · ${mine.label || 'idle'}` : 'not started', color: mine ? 'success' : MUTED, rightColor: MUTED },
-          ...others.slice(0, 6).map(c => ({ left: `${c.isWaiting ? '◆' : '·'} ${c.name}`, right: c.label, rightColor: c.isWaiting ? WARN : MUTED })),
+          ...others.slice(0, 6).map(c => ({ left: `· ${c.name}`, right: c.label, dim: c.isStale, rightColor: c.isWaiting ? undefined : MUTED })),
         ]
       : [{ left: 'Reading claude agents…', dim: true }]
   } else {
@@ -585,14 +667,15 @@ function model($: $, v: View): Model {
       const parked = steps.filter(s => s.parked && !s.done).length
       m.title = parked ? `${done} done · ${parked} parked` : `All ${steps.length} steps done ✓`
       m.titleColor = 'success'
-      m.d1 = parked ? 'Parked steps wait, none lost.' : 'Enough. Nothing is waiting on you.'
+      m.d1 = parked ? 'Parked steps wait, none lost.' : 'Enough. This plan is finished.'
       breakdown('Plan the next piece')
     } else if (mode === 'draft') {
       m.title = `The agent proposes ${steps.length} steps`
       m.d1 = 'Accept, or say what to change.'
+      m.isWide = true
       act('main', 'Accept', async () => {
         await writePlan($, v, { ...plan, status: 'accepted' })
-        await say($, `Plan accepted · 0/${steps.length}`)
+        await say($, '✓ plan accepted')
       })
       act('fix', 'Change it in chat', () => $.prompt.fill({ text: 'Fix the plan: ' }))
       act('drop', 'Drop the plan', async () => {
@@ -609,15 +692,11 @@ function model($: $, v: View): Model {
       // the return card: the agent's handoff note, or, without one, the plan's last step, said as such
       const note = v.handoff
       const last = [...steps].reverse().find(s => s.done) ?? cur
-      const left = note ? wrap(note.leftOff, LINE) : [`Last step: ${last?.t ?? 'none yet'}`, `Done ${done} of ${steps.length}.`]
-      const nextTime = note ? wrap(note.next, LINE) : [cur ? `▶ ${cur.first}` : 'Nothing open in the plan.']
-      const resume = () => update($, view, old => ({ ...old, isResumed: true }))
-      act('main', 'Everything waiting on you', async () => {
-        await resume()
-        const first = waitsOf(await read($, view))[0]
-        if (first) $.clock.after(80, () => void ringTo($, `wait-${first.id}`))
-      }, String(waits.length))
-      act('plan', 'See the plan', resume, `${done} of ${steps.length}`)
+      const left = note ? wrap(note.leftOff, LINE) : [`Last step: ${last?.t ?? 'none yet'}`]
+      const nextTime = note ? wrap(note.next, LINE) : wrap(cur ? cur.first : 'Nothing open in the plan.', LINE)
+      // one way on: back to NOW, where Start is
+      act('main', 'Continue from here', () => update($, view, old => ({ ...old, isResumed: true })))
+      m.isWide = true
       m.card = [
         { rule: 'YOU LEFT OFF', right: `away ${fmtGap(v.gapMs ?? 0)}` },
         ...[...left.slice(0, 3).map(l => ({ left: l })), { left: note ? `the note is ${fmtGap(note.ageMs ?? 0)} old` : 'No handoff note was written.', dim: true }, { left: '' }, { left: '' }].slice(0, 4),
@@ -631,7 +710,7 @@ function model($: $, v: View): Model {
     } else if (mode === 'paused') {
       m.title = 'Paused.'
       m.titleColor = MUTED
-      m.d1 = 'Nothing is waiting on you.'
+      m.d1 = 'Your steps are kept as they are.'
       act('main', 'Continue', () => writePlan($, v, { ...plan, status: 'accepted' }))
     } else {
       const isAway = v.gapMs !== null && v.gapMs >= 20 * MIN
@@ -641,29 +720,38 @@ function model($: $, v: View): Model {
         m.titleColor = 'success'
         m.d1 = `If you have energy: ${cur?.t ?? ''}`
       } else {
-        m.title = `▶ ${cur?.first ?? ''}`
-        m.d1 = cur?.t ?? ''
-        m.d2 = isAway ? `Away ${fmtGap(v.gapMs ?? 0)}. Where you stopped: below.` : v.running === v.cursor ? 'Sent. Press again to resend.' : cur?.kind === 'look' ? 'A look step: it changes nothing.' : 'A do step: it lands in your prompt.'
+        // the step in its own words, then its one small first action
+        const first = wrap(cur?.first ?? '', LINE)
+        m.title = cur?.t ?? ''
+        m.d1 = first[0] ?? ''
+        m.d2 = first.length > 2 ? clip(first.slice(1).join(' '), LINE) : first[1] ?? ''
+        m.isOneText = true
       }
+      m.topRight = isAway ? `away ${fmtGap(v.gapMs ?? 0)}` : v.running === v.cursor ? 'sent' : ''
       act('main', label, async () => {
         if (!cur) return
         const text = startPrompt(v, v.cursor, cur)
         // a look step starts at once; a do step lands as a draft and you press Enter yourself
         if (cur.kind === 'look') await send($, text, consent(label))
-        else await $.prompt.fill({ text })
+        else {
+          await $.prompt.fill({ text })
+          await say($, 'It is in your prompt box. Enter sends it.')
+        }
         await update($, view, old => ({ ...old, running: v.cursor }))
       })
-      act('tick', 'Mark it done ✓', () => tick($, v.cursor))
-      act('park', 'Park a thought', () => parkDraft($), '^P')
+      act('tick', 'Mark it done', () => tick($, v.cursor))
+      act('park', 'Park a thought', () => parkDraft($), 'ctrl+p')
     }
     m.list = steps.map((s, i) => {
       const isCur = mode !== 'draft' && i === v.cursor
       const mark = mode === 'draft' ? `${i + 1}` : s.done ? '✓' : s.parked ? '‖' : isCur ? '●' : '○'
-      return { left: `${mark} ${s.t}${i === v.running ? ' · sent' : ''}`, right: s.parked && !s.done ? 'parked' : s.kind, color: isCur ? ACCENT : undefined, dim: !!s.done, rightColor: MUTED }
+      return { left: `${mark} ${s.t}`, right: s.parked && !s.done ? 'parked' : '', bold: isCur, dim: !isCur, rightColor: MUTED }
     })
-    if (plan) m.listRight = `${done} of ${steps.length} done`
     if (!plan) m.list = [{ left: 'Your steps will be listed here.', dim: true }]
-    if (v.lastPrompt && m.list.length <= LIST_ROWS - 2) m.list.push({ left: '' }, { left: `stopped at “${v.lastPrompt}”`, dim: true })
+    const after = mode === 'step' ? steps.find((s, i) => i > v.cursor && !s.done && !s.parked) : undefined
+    m.at = Math.max(0, v.cursor)
+    m.fold = after ? `next: ${after.t}` : ''
+    m.note = v.lastPrompt ? `stopped at “${v.lastPrompt}”` : ''
   }
   return m
 }
@@ -718,7 +806,8 @@ export const register: Register = on => {
     })
     await load($)
     void refreshChats($)
-    $.ui.status(statusLine(await read($, view)))
+    // 0.4.0 pinned a notice there; the quiet line is drawn by the StatusLine hook now
+    $.ui.status(undefined)
     void $.ui.open({ id: PANE, title: 'headroom', columns: COLUMNS })
     return result
   })
@@ -736,7 +825,7 @@ export const register: Register = on => {
     }
     // asked for: the pane takes the keys, the ring on the first row, so Enter does it at once
     await $.ui.open({ id: PANE, title: 'headroom', columns: COLUMNS, focus: true })
-    return { text: `pane open · ↑↓ move, Enter acts, Esc back to the prompt · ${KEY} from the prompt` }
+    return { text: `pane open · ↑↓ move, Enter acts, Esc back to the chat · ${KEY} presses its first row from the chat` }
   })
 
   // the main key, from the prompt and from inside the pane; answered at once (a key hook has 50 ms), the work runs after
@@ -784,6 +873,24 @@ export const register: Register = on => {
     return {}
   })
 
+  // the quiet line under the prompt: drawn in every session that has the plugin, pane or no pane, so a
+  // narrow window or a closed pane still shows where you are. $.ui.status is not used: the engine
+  // draws that one as a notice, with a warning mark and colour no plugin can change.
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    const rest = await next(e)
+    const v = await read($, view)
+    // no row to spare beside the person's own status line: theirs wins
+    if (!v.dir || e.props.maxRows < (e.props.text ? 2 : 1)) return rest
+    const { Box, Text } = $.ui.resolve(e)
+    const isUp = (await $.ui.panes().catch(() => [])).some(p => p.id === PANE && p.isPlaced)
+    return (
+      <Box flexDirection="column">
+        <Text dimColor>{clip(`${statusLine(v)}${isUp ? '' : ' · /headroom opens the pane'}`, Math.max(20, e.props.columns - 2))}</Text>
+        {rest}
+      </Box>
+    )
+  }).catch(($, e, next) => next(e))
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const v = await read($, view)
@@ -792,32 +899,42 @@ export const register: Register = on => {
     const m = model($, v)
     const screen = screenOf(v)
     const ring = e.props.isFocused ? await read($, focused) : null
+    // the room: the rows the surface gives the body. Inline (a narrow window) the pane sits above the
+    // prompt and would push the chat away, so it keeps to a short form there.
+    const room = e.props.scroll?.bodyRows ?? 40
+    const all = layout(e.props.placement === 'inline' ? Math.min(room, INLINE_ROWS) : room)
+    // a wide screen borrows the lower frame's rows: that frame folds to its rules, its order unchanged
+    const L = m.isWide ? { ...all, wait: 0, parked: 0, today: 0 } : all
+    const gapLow = m.isWide ? 0 : all.gap
+    const listRows = all.plan + (m.isWide ? all.wait + all.parked + all.today + all.gap * 3 : 0)
+
     const blank = (k: string) => <Text key={k}> </Text>
     // two ends of one row: the left clipped so the right always shows
     const lr = (k: string, l: Line) => {
       const right = l.right ?? ''
-      const mark = l.mark ? `${l.mark} ` : ''
-      const left = pad(l.left, W - mark.length - right.length - (right ? 1 : 0))
+      const left = pad(l.left, W - right.length - (right ? 1 : 0))
       return (
         <Text key={k}>
-          {mark ? <Text color={WARN}>{mark}</Text> : null}
           <Text color={l.color} dimColor={l.dim} bold={l.bold}>
             {left}
           </Text>
-          {right ? <Text color={l.rightColor}>{` ${right}`}</Text> : null}
+          {right ? <Text color={l.rightColor} dimColor={l.dim}>{` ${right}`}</Text> : null}
         </Text>
       )
     }
-    // a titled section rule: "WAITING ON YOU · 3 ─────── right"
-    const rule = (k: string, title: string, right = '') => (
-      <Text key={k}>
-        <Text color={ACCENT} bold>
-          {title}
+    // a titled section rule: "PARKED ─────────── 2 kept". Only NOW is loud; the rest are quiet.
+    const rule = (k: string, title: string, right = '', isLoud = false) => {
+      const side = clip(right, Math.max(0, W - title.length - 4))
+      return (
+        <Text key={k}>
+          <Text color={isLoud ? ACCENT : MUTED} bold>
+            {title}
+          </Text>
+          <Text color={MUTED}>{` ${'─'.repeat(Math.max(2, W - title.length - 1 - (side ? side.length + 1 : 0)))}`}</Text>
+          {side ? <Text color={MUTED}>{` ${side}`}</Text> : null}
         </Text>
-        <Text color={MUTED}>{` ${'─'.repeat(Math.max(2, W - title.length - 1 - (right ? right.length + 1 : 0)))}`}</Text>
-        {right ? <Text color={MUTED}>{` ${right}`}</Text> : null}
-      </Text>
-    )
+      )
+    }
     // once an action has run the ring goes back to the first row, so a second Enter never repeats a tick
     // (after the press settles: the engine puts the ring back on the pressed row as the press ends)
     const after = async (run: () => unknown) => {
@@ -826,91 +943,114 @@ export const register: Register = on => {
     }
     const drawn: string[] = []
     // the row holding the ring gets a › and accent text, which the terminal's focus inverts into an accent ground
-    const row = (key: string, text: string, onPress: () => unknown, opts: { isPrimary?: boolean; isHere?: boolean; right?: string; mark?: string } = {}) => {
+    const row = (key: string, text: string, onPress: () => unknown, opts: { isPrimary?: boolean; isHere?: boolean; isPlain?: boolean; right?: string } = {}) => {
       drawn.push(key)
       const isOn = ring === key
       const hint = opts.right ?? (opts.isPrimary ? KEYCAP : '')
-      const mark = opts.mark ? `${opts.mark} ` : ''
       return (
         <Button key={key} plain label={text.trim()} autoFocus={opts.isPrimary ? true : undefined} onPress={onPress}>
-          <Text color={isOn || opts.isPrimary ? ACCENT : opts.isHere ? undefined : MUTED} bold={isOn || opts.isPrimary || opts.isHere}>
+          <Text color={isOn || opts.isPrimary ? ACCENT : opts.isHere || opts.isPlain ? undefined : MUTED} bold={isOn || opts.isPrimary || opts.isHere}>
             {isOn ? '› ' : '  '}
-            {mark ? <Text color={WARN}>{mark}</Text> : null}
-            {`${pad(text, W - 2 - mark.length - hint.length - (hint ? 1 : 0))}${hint ? ` ${hint}` : ''}`}
+            {`${pad(text, W - 2 - hint.length - (hint ? 1 : 0))}${hint ? ` ${hint}` : ''}`}
           </Text>
         </Button>
       )
     }
-    const drawAct = (a: Act, i: number) => row(a.key, a.label, i === 0 && a.key === 'main' ? a.run : () => after(a.run), { isPrimary: i === 0 && a.key === 'main', right: a.right, mark: a.mark })
-
-    // the body: BODY rows, a card or NOW · WAITING ON YOU · the list, each section a fixed slot
-    const waits = waitsOf(v)
-    const body: Item[] = []
-    const section = (rows: number, items: Item[]) => {
-      body.push(...items.slice(0, rows))
-      for (let i = items.length; i < rows; i++) body.push({ left: '' })
-    }
-    if (m.card) section(BODY, m.card)
-    else {
-      section(7, [{ rule: m.top, right: m.topRight }, { left: m.title, color: m.titleColor, bold: true }, { left: m.d1 }, { left: m.d2, dim: true }, ...m.acts.slice(0, 3).map(a => ({ act: a }))])
-      body.push({ left: '' })
-      // ponytail: three rows; the rule counts the rest, the Headroom chat lists them all
-      const onWait = waits.find(w => ring === `wait-${w.id}`)
-      section(5, [
-        { rule: `WAITING ON YOU · ${waits.length}` },
-        ...(waits.length
-          ? waits.slice(0, 3).map(w => ({ act: { key: `wait-${w.id}`, label: w.title, mark: '◆', run: () => openCard($, w.id) } }))
-          : [{ left: '✓ nothing waits on you', dim: true }]),
-        ...Array.from({ length: Math.max(0, 3 - Math.max(1, Math.min(3, waits.length))) }, () => ({ left: '' })),
-        { left: onWait ? `  ↳ ${onWait.rec}` : '', dim: true },
-      ])
-      body.push({ left: '' })
-      section(1 + LIST_ROWS, [{ rule: m.listRule, right: m.listRight }, ...m.list])
-    }
     let actIndex = 0
-    const bodyRows = body.slice(0, BODY).map((it, i) =>
-      'rule' in it ? rule(`r${i}`, it.rule, it.right) : 'act' in it ? drawAct(it.act, actIndex++) : it.left || it.right ? lr(`b${i}`, it) : blank(`b${i}`),
-    )
-    const menu: [Screen, string][] = [
-      ['plan', v.plan ? `My plan ${v.plan.steps.filter(s => s.done).length}/${v.plan.steps.length}` : 'My plan · none yet'],
-      ['today', 'Today'],
-      ['chat', `Headroom chat${v.chats?.some(c => c.isHeadroom) ? ' ●' : ''}`],
-      ['onb', `Onboarding ${onbDone(v)}/7${onbDone(v) === 7 ? ' ✓' : ''}`],
+    const drawAct = (a: Act) => {
+      const isPrimary = actIndex++ === 0 && a.key === 'main'
+      return row(a.key, a.label, isPrimary ? a.run : () => after(a.run), { isPrimary, right: a.right })
+    }
+    const draw = (prefix: string, items: Item[]) =>
+      items.map((it, i) => ('rule' in it ? rule(`${prefix}${i}`, it.rule, it.right, it.isLoud) : 'act' in it ? drawAct(it.act) : it.left || it.right ? lr(`${prefix}${i}`, it) : blank(`${prefix}${i}`)))
+    const slots = (items: Item[], n: number): Item[] => [...items.slice(0, n), ...Array.from({ length: Math.max(0, n - items.length) }, () => ({ left: '' }))]
+
+    // ---- THIS PROJECT: the name, the bar, NOW, PLAN ----
+    const nowRows = 2 + L.first + L.acts
+    const upper: Item[] = []
+    if (all.gap) upper.push({ left: '' })
+    if (m.card) upper.push(...slots(fit(m.card, nowRows + all.gap + 1 + listRows), nowRows + all.gap + 1 + listRows))
+    else {
+      const words = L.first === 1 ? [{ left: m.isOneText ? `${m.d1} ${m.d2}`.trim() : m.d1 || m.d2 }] : [{ left: m.d1 }, { left: m.d2, dim: !m.isOneText }]
+      upper.push({ rule: m.top, right: m.topRight, isLoud: true }, { left: m.title, color: m.titleColor, bold: true }, ...words, ...slots(m.acts.map(a => ({ act: a })), L.acts))
+      if (all.gap) upper.push({ left: '' })
+      // the list keeps the current step in view; folded, its rule says the one next thing
+      const from = Math.max(0, Math.min((m.at ?? 0) - (listRows >= 3 ? 1 : 0), m.list.length - listRows))
+      const shown = m.list.slice(from, from + listRows)
+      if (m.note && listRows - shown.length >= 2) shown.push({ left: '' }, { left: m.note, dim: true })
+      upper.push({ rule: m.listRule, right: listRows ? m.listRight : m.fold }, ...slots(shown, listRows))
+    }
+
+    // ---- EVERYWHERE: WAITING ON YOU, PARKED, TODAY. One data dir, so the same rows in every chat ----
+    const waits = waitsOf(v)
+    const stale = (v.chats ?? []).filter(c => c.isStale)
+    const quiet = Math.min(...stale.map(c => c.quietDays))
+    const staleLine = stale.length ? `  ${stale.length} old chat${stale.length > 1 ? 's' : ''}, untouched for ${quiet >= 60 ? 'months' : quiet >= 14 ? 'weeks' : 'days'}` : ''
+    const open = v.chats?.filter(c => !c.isHeadroom && !c.isStale).length
+    const waitRows: Item[] = waits.length
+      ? waits.slice(0, L.wait).map(w => ({ act: { key: `wait-${w.id}`, label: w.title, run: () => openCard($, w.id) } }))
+      : [{ left: '  nothing is waiting on you' }]
+    if (staleLine && waitRows.length < L.wait) waitRows.push({ left: staleLine, dim: true })
+    const parkRows: Item[] = v.parked.length ? v.parked.slice(0, L.parked).map(p => ({ left: `  · ${p.text}`, dim: true })) : [{ left: '  nothing parked · ctrl+p parks', dim: true }]
+    const lower: Item[] = [
+      { rule: 'WAITING ON YOU', right: L.wait ? (waits.length > L.wait ? `first ${L.wait} of ${waits.length}` : '') : waits.length ? `${waits.length}` : 'nothing' },
+      ...slots(waitRows, L.wait),
+      ...(gapLow ? [{ left: '' }] : []),
+      { rule: 'PARKED', right: !L.parked ? (v.parked.length ? `${v.parked.length} kept` : 'none') : v.parked.length > L.parked ? `newest ${L.parked} of ${v.parked.length}` : '' },
+      ...slots(parkRows, L.parked),
+      ...(gapLow ? [{ left: '' }] : []),
+      { rule: 'TODAY', right: L.today || screen === 'today' ? '' : v.stats ? `${v.stats.prompts} prompt${v.stats.prompts === 1 ? '' : 's'}` : '' },
+      ...slots(todayLines(v).map(l => ({ ...l, left: `  ${l.left}`, dim: true })), L.today),
+      ...(gapLow ? [{ left: '' }] : []),
     ]
-    const menuRows = menu.map(([s, label]) => row(`menu-${s}`, `${s === screen ? '●' : '○'} ${label}`, goTo($, s), { isHere: s === screen }))
+    const upperRows = draw('u', upper)
+    // the waiting rows are quiet rows that act: plain text, no mark, no colour
+    const lowerRows = lower.map((it, i) => ('act' in it ? row(it.act.key, it.act.label, () => after(it.act.run), { isPlain: true }) : draw(`l${i}-`, [it])[0]))
+    // onboarding leaves the menu once it is finished
+    const menu: [Screen, string][] = [['plan', 'My plan'], ['today', 'Today'], ['chat', `Headroom chat${v.chats?.some(c => c.isHeadroom) ? ' ●' : ''}`]]
+    if (onbNext(v) >= 0 || screen === 'onb') menu.push(['onb', 'Onboarding'])
+    const menuRows = L.menu ? [...menu.map(([s, label]) => row(`menu-${s}`, `${s === screen ? '●' : '○'} ${label}`, goTo($, s), { isHere: s === screen })), ...Array.from({ length: L.menu - menu.length }, (_, i) => blank(`menu-${i}`))] : []
+
     const isShifted = drawn.join() !== rowKeys.join()
     rowKeys = drawn
     // the row holding the ring went away (its press changed the screen): put the ring on the first row;
-    // rows came or went above it: put the engine's focus back on the ring's row, so Enter presses what 203a marks
+    // rows came or went above it: put the engine's focus back on the ring's row, so Enter presses what › marks
     if (e.props.isFocused && drawn.length && !drawn.includes(ring ?? '')) void ringTo($, drawn[0] ?? 'main')
     else if (e.props.isFocused && ring && isShifted) void ringTo($, ring)
-    const count = `${m.have} of ${m.total}`
-    const barW = W - count.length - 2
-    const full = m.total ? Math.round((m.have / m.total) * barW) : 0
-    const keys = !e.props.isFocused ? 'ctrl+x tab: pane · ^G row 1' : m.card && v.card ? '↵ accept · esc close' : '↑↓ move · ↵ act · esc prompt'
+    const barW = Math.max(4, W - m.count.length - 2)
+    const cells = Array.from({ length: barW }, (_, i) => m.bar[Math.floor((i * m.bar.length) / barW)] ?? 'todo')
+    const isAllDone = m.bar.length > 0 && m.bar.every(c => c === 'done')
+    // runs of one kind, so a tick out of order still draws where it is
+    const runs = cells.reduce<{ kind: string; n: number }[]>((out, kind) => (out.at(-1)?.kind === kind ? (out[out.length - 1] = { kind, n: (out.at(-1)?.n ?? 0) + 1 }, out) : [...out, { kind, n: 1 }]), [])
+    const keys = !e.props.isFocused ? 'headroom · /headroom to use the keys' : m.card && v.card ? '↑↓ move · enter · esc closes it' : '↑↓ move · enter · esc back to chat'
 
-    // FRAME rows, always: the frame never moves, only the slots fill
+    // two frames of fixed rows for this room: the frames never move, only the slots fill
     return (
-      <Box flexDirection="column" height={FRAME} borderStyle="round" borderColor={ACCENT} paddingX={1}>
-        {lr('head', { left: 'headroom', right: clip(m.ctx, W - 12), color: ACCENT, bold: true, rightColor: MUTED })}
-        <Text>
-          <Text color={m.have === m.total && m.total ? 'success' : ACCENT}>{'█'.repeat(full)}</Text>
-          <Text color={MUTED}>{'░'.repeat(barW - full)}</Text>
-          {`  ${count}`}
-        </Text>
-        {blank('b-top')}
-        {bodyRows}
-        {rule('parked', `PARKED · ${v.parked.length}`)}
-        {Array.from({ length: PARK_ROWS }, (_, i) => {
-          const p = v.parked[i]
-          const more = v.parked.length - PARK_ROWS
-          if (i === PARK_ROWS - 1 && more > 0) return lr(`p${i}`, { left: ` … ${more + 1} more kept`, dim: true })
-          return p ? lr(`p${i}`, { left: ` · ${p.text}` }) : i === 0 ? lr('p0', { left: ' · nothing parked · ctrl+p', dim: true }) : blank(`p${i}`)
-        })}
-        <Text color={ACCENT}>{clip(v.fb, W) || ' '}</Text>
-        <Text color={MUTED}>{'─'.repeat(W)}</Text>
-        {menuRows}
-        {lr('keys', { left: keys, right: '^P park', dim: true, rightColor: MUTED })}
+      <Box flexDirection="column">
+        <Box flexDirection="column" height={2 + 3 + upper.length} borderStyle="round" borderColor={ACCENT} paddingX={1}>
+          {lr('zone', { left: m.scope, right: clipWord(m.where, W - m.scope.length - 2), color: ACCENT, bold: true, rightColor: MUTED })}
+          {lr('name', { left: clipWord(m.ctx, W), bold: true })}
+          <Text>
+            {runs.map((r, i) => (
+              <Text key={`bar${i}`} color={r.kind === 'todo' ? MUTED : isAllDone ? 'success' : ACCENT}>
+                {(r.kind === 'done' ? '█' : r.kind === 'here' ? '▒' : '░').repeat(r.n)}
+              </Text>
+            ))}
+            <Text bold>{`  ${m.count}`}</Text>
+          </Text>
+          {upperRows}
+        </Box>
+        <Box flexDirection="column" height={2 + 1 + lower.length + menuRows.length} borderStyle="round" borderColor={MUTED} paddingX={1}>
+          {lr('all', { left: 'EVERYWHERE', right: open === undefined ? '' : `${open} chat${open === 1 ? '' : 's'} open`, bold: true, rightColor: MUTED })}
+          {lowerRows}
+          {menuRows}
+        </Box>
+        {L.tail ? (
+          <Box flexDirection="column" paddingX={2}>
+            <Text color={ACCENT}>{clip(v.fb, W) || ' '}</Text>
+            <Text dimColor>{keys}</Text>
+          </Box>
+        ) : null}
       </Box>
     )
   })

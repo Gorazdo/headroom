@@ -11,7 +11,7 @@ const ONB = `${DIR}/ladders/_onboarding.json`
 const NOW = Date.parse('2026-12-13T12:00:00Z')
 const PANE = {
   plugin: 'headroom', component: 'Pane', requestId: 'headroom',
-  props: { title: 'headroom', isFocused: false, bodyColumns: 42, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+  props: { title: 'headroom', isFocused: false, bodyColumns: 42, placement: 'dock', scroll: { offset: 0, bodyRows: 44 }, view: {} },
 } as const
 const START = { cwd: '/w/app', surface: 'terminal', isInteractive: true } as const
 const prompt = (agoMs: number, extra = {}) =>
@@ -23,6 +23,7 @@ function world(on: On, files: Map<string, string>, agents: object[] = []) {
   const draft = { text: '' }
   const toasts: string[] = []
   const runs: string[][] = []
+  const pinned: (string | undefined)[] = []
   mock.env(on, { HOME })
   const clock = mock.clock(on, { now: NOW })
   on('fs.read', (_, e) => {
@@ -44,13 +45,13 @@ function world(on: On, files: Map<string, string>, agents: object[] = []) {
   on('prompt.fill', (_, e) => (filled.push(e.text), (draft.text = e.text), { isFilled: true }))
   on('prompt.read', () => ({ value: { text: draft.text, cursor: draft.text.length } }))
   on('ui.toast', (_, e) => (toasts.push(e.text), { value: undefined }))
-  on('ui.status', () => ({ value: undefined }))
+  on('ui.status', (_, e) => (pinned.push(e.text), { value: undefined }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('command.register', () => ({ value: { command: 'headroom' } }))
   on('tool.register', (_, e) => ({ value: { tool: `mcp__headroom__${e.name}` } }))
   on('ui.log', () => ({ value: undefined }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  return { sent, filled, toasts, runs, clock, draft }
+  return { sent, filled, toasts, runs, clock, draft, pinned }
 }
 const onbFile = (files: Map<string, string>) => JSON.parse(files.get(ONB) ?? 'null')
 const doneSteps = (files: Map<string, string>) => onbFile(files).steps.map((s: { done?: boolean }) => !!s.done)
@@ -132,7 +133,7 @@ test('Today shows only what is measured: — before there is data, ≈ on the es
   await $.session.start(START)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'menu-today' })
-  expect(await ui.find({ type: 'Text', text: /steps this week · parked +— · 0/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /steps this week +—/ })).toBeDefined()
   files.set(`${DIR}/activity.jsonl`, prompt(3 * 60_000) + prompt(60_000))
   await clock.advance(2000)
   expect(await ui.find({ type: 'Text', text: /active +≈ 2 min/ })).toBeDefined()
@@ -152,8 +153,8 @@ test('a plan: four gap wordings, and a do step lands as a draft', async ($, on) 
   }
   files.set(`${DIR}/ladders/app.json`, JSON.stringify(plan))
   const cases: [number, RegExp][] = [
-    [5 * 60_000, /▶ open :10150 and press Save/],
-    [70 * 60_000, /Away 1 h 10 min/],
+    [5 * 60_000, /open :10150 and press Save/],
+    [70 * 60_000, /NOW ─+ away 1 h 10 min/],
     [28 * 3_600_000, /YOU LEFT OFF ─+ away 1 d 4 h/],
     [3 * 86_400_000, /No handoff note was written/],
   ]
@@ -179,7 +180,7 @@ const PLAN = {
   ],
 }
 
-test('waiting on you: the file and blocked chats, never the idle Headroom chat; Enter opens a card, Enter accepts', async ($, on) => {
+test('waiting on you: the file and fresh blocked chats, never the idle Headroom chat, no alarm mark; Enter opens a card, Enter accepts', async ($, on) => {
   const files = new Map([
     [WAITING, JSON.stringify([{ id: 'merge-1150', title: 'Merge the card PR', why: 'Green, reviewed, waits for "merge".', rec: 'say merge', send: 'merge' }])],
     [`${DIR}/ladders/app.json`, JSON.stringify(PLAN)],
@@ -193,9 +194,10 @@ test('waiting on you: the file and blocked chats, never the idle Headroom chat; 
   await $.session.start(START)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const has = async (re: RegExp) => !!(await ui.find({ type: 'Text', text: re }))
-  expect(await has(/WAITING ON YOU · 2/)).toBe(true)
-  expect(await has(/◆/)).toBe(true)
-  expect(await has(/e2e fixer is blocked/)).toBe(true)
+  expect(await has(/WAITING ON YOU/)).toBe(true)
+  expect(await has(/Merge the card PR/)).toBe(true)
+  expect(await has(/e2e fixer needs an answer/)).toBe(true)
+  expect(await has(/◆|⚠|is blocked/)).toBe(false)
   // the first Enter opens the card: what it is, the recommended answer; nothing sent
   await ui.press({ key: 'wait-merge-1150' })
   expect(await has(/Green, reviewed, waits for "merge"\./)).toBe(true)
@@ -226,13 +228,13 @@ test('park it: the Park row (what ctrl+p runs) takes the draft, /headroom park <
   const parked = () => JSON.parse(files.get(`${DIR}/parked.json`) ?? '[]').map((p: { text: string }) => p.text)
   expect(parked()).toEqual(['rename the Today strip?'])
   expect(draft.text).toBe('')
-  expect(await ui.find({ type: 'Text', text: /✓ parked · 1 kept · step unchanged/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /PARKED · 1/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /✓ parked · your step is unchanged/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /· rename the Today strip\?/ })).toBeDefined()
   // an empty box gets the command to type after
   await ui.press({ key: 'park' })
   expect(filled.at(-1)).toBe('/headroom park ')
   const res = await $.command.run({ command: 'headroom', args: 'park  day weather line', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 110 } })
-  expect(res?.text).toMatch(/parked · 2 kept/)
+  expect(res?.text).toMatch(/✓ parked/)
   expect(parked()).toEqual(['day weather line', 'rename the Today strip?'])
   expect(sent).toEqual([])
   expect(JSON.parse(files.get(`${DIR}/ladders/app.json`) ?? '{}')).toEqual(PLAN)
@@ -251,7 +253,7 @@ test('the return card: the handoff note when written, the last step said honestl
   expect(await has(/YOU LEFT OFF/)).toBe(true)
   expect(await has(/Last step: Map the tickets/)).toBe(true)
   expect(await has(/No handoff note was written\./)).toBe(true)
-  expect(await has(/▶ open :10150 and press Save/)).toBe(true)
+  expect(await has(/open :10150 and press Save/)).toBe(true)
   await ui.unmount()
   await $.tool.call({ tool: 'mcp__headroom__handoff', leftOff: 'The save works; the empty store is untested.', next: 'Write the empty-store test.' })
   expect(JSON.parse(files.get(`${DIR}/handoff/app.json`) ?? '{}').next).toBe('Write the empty-store test.')
@@ -260,10 +262,88 @@ test('the return card: the handoff note when written, the last step said honestl
   expect(await has(/The save works; the empty store is/)).toBe(true)
   expect(await has(/NEXT TIME/)).toBe(true)
   expect(await has(/Write the empty-store test\./)).toBe(true)
-  expect(await has(/Everything waiting on you/)).toBe(true)
-  // "See the plan" leaves the card for the plan
-  await ui.press({ key: 'plan' })
+  // one way on: back to NOW
+  await ui.press({ key: 'main' })
   expect(await has(/YOU LEFT OFF/)).toBe(false)
   expect(await has(/NOW/)).toBe(true)
+  await ui.unmount()
+})
+
+// ---- 0.4.1, the calm pass ----
+
+const DAY = 86_400_000
+const room = (bodyRows: number) => ({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows } }, surface: 'terminal' }) as const
+
+test('stale chats are not waiting on you: never counted, never a row, one dim line; a chat touched today counts', async ($, on) => {
+  const files = new Map([
+    [`${DIR}/ladders/app.json`, JSON.stringify(PLAN)],
+    // the second old chat got a line in the log an hour ago: it is fresh
+    [`${DIR}/activity.jsonl`, prompt(3_600_000, { session_id: 'sess-live', event: 'Stop' })],
+  ])
+  const agents = [
+    { id: 'old1', sessionId: 'sess-old1', kind: 'background', name: 'Live MDX Components', state: 'blocked', startedAt: NOW - 132 * DAY },
+    { id: 'old2', sessionId: 'sess-old2', kind: 'background', name: 'TRL-6 | Work', state: 'blocked', startedAt: NOW - 126 * DAY },
+    { id: 'live', sessionId: 'sess-live', kind: 'background', name: 'card e2e', state: 'blocked', startedAt: NOW - 40 * DAY },
+  ]
+  world(on, files, agents)
+  await $.session.start(START)
+  const ui = await $.ui.mount(room(60))
+  const has = async (re: RegExp) => !!(await ui.find({ type: 'Text', text: re }))
+  expect(await has(/card e2e needs an answer/)).toBe(true)
+  expect(await has(/Live MDX|TRL-6/)).toBe(false)
+  expect(await has(/2 old chats, untouched for months/)).toBe(true)
+  expect(await has(/1 chat open/)).toBe(true)
+  await ui.unmount()
+  const line = await $.ui.mount({ plugin: 'headroom', component: 'StatusLine', requestId: 'status', props: { text: null, isManaged: false, isWorking: false, maxRows: 5, columns: 120 }, surface: 'terminal' })
+  expect((await line.find({ type: 'Text', text: /headroom/ }))?.text).toMatch(/^headroom · Check saving · 1 waiting/)
+  await line.unmount()
+})
+
+test('the quiet status line: no mark, no count when nothing waits, and $.ui.status pins nothing', async ($, on) => {
+  const files = new Map([[`${DIR}/ladders/app.json`, JSON.stringify(PLAN)]])
+  const { pinned } = world(on, files)
+  await $.session.start(START)
+  const line = await $.ui.mount({ plugin: 'headroom', component: 'StatusLine', requestId: 'status', props: { text: null, isManaged: false, isWorking: false, maxRows: 5, columns: 120 }, surface: 'terminal' })
+  const text = (await line.find({ type: 'Text', text: /headroom/ }))?.text ?? ''
+  expect(text).toMatch(/^headroom · Check saving( · \/headroom opens the pane)?$/)
+  expect(text).not.toMatch(/[⚠◆▶]|waiting|\d\/\d/)
+  expect(pinned.filter(Boolean)).toEqual([])
+  await line.unmount()
+})
+
+test('no count twice, no failure framing: the bar says the step, nothing says 0 of n or n/m', async ($, on) => {
+  const fresh = { title: 'Headless v1 — work the map top-down, ticket by ticket', status: 'accepted', steps: ['Reread the map', 'Open the seam ticket', 'Answer one question'].map(t => ({ t, first: 'open it', kind: 'look' })) }
+  const files = new Map([[`${DIR}/ladders/app.json`, JSON.stringify(fresh)]])
+  world(on, files)
+  await $.session.start(START)
+  const ui = await $.ui.mount(room(60))
+  const has = async (re: RegExp) => !!(await ui.find({ type: 'Text', text: re }))
+  expect(await has(/step 1 of 3/)).toBe(true)
+  expect(await has(/0 of 3|\d\/\d|of 3 done|look step|\blook\b|\^G|\^P/)).toBe(false)
+  // the name is cut at a word, never mid-word
+  expect(await has(/Headless v1 — work the map top-down…/)).toBe(true)
+  expect(await has(/nothing is waiting on you/)).toBe(true)
+  expect(await has(/THIS PROJECT/)).toBe(true)
+  expect(await has(/EVERYWHERE/)).toBe(true)
+  // the menu repeats no counter
+  expect(await has(/My plan *$/)).toBe(true)
+  await ui.unmount()
+})
+
+test('height: a short room folds the lower sections to one line each, NOW and the bar stay; a tall one lists more', async ($, on) => {
+  const files = new Map([
+    [`${DIR}/ladders/app.json`, JSON.stringify(PLAN)],
+    [`${DIR}/parked.json`, JSON.stringify([{ text: 'day weather line', at: new Date(NOW).toISOString() }, { text: 'pause days', at: new Date(NOW).toISOString() }])],
+  ])
+  world(on, files)
+  await $.session.start(START)
+  let ui = await $.ui.mount(room(18))
+  const has = async (re: RegExp) => !!(await ui.find({ type: 'Text', text: re }))
+  for (const re of [/step 2 of 2/, /Check saving/, /open :10150 and press Save/, /Start/, /WAITING ON YOU ─+ nothing/, /PARKED ─+ 2 kept/, /TODAY ─+ 0 prompts/, /PLAN ─+/]) expect(await has(re)).toBe(true)
+  expect(await has(/day weather line|Mark it done|My plan/)).toBe(false)
+  await ui.unmount()
+  ui = await $.ui.mount(room(60))
+  for (const re of [/step 2 of 2/, /Check saving/, /Start/, /Mark it done/, /✓ Map the tickets/, /· day weather line/, /· pause days/, /prompts today/, /since last pause/, /My plan/]) expect(await has(re)).toBe(true)
+  expect(await has(/2 kept/)).toBe(false)
   await ui.unmount()
 })
