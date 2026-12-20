@@ -17,7 +17,7 @@ function xterm(n) {
   return `rgb(${f(Math.floor(k / 36))},${f(Math.floor(k / 6) % 6)},${f(k % 6)})`
 }
 // block glyphs come from a fallback font in the browser, wider than a cell: pin each to one cell
-const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/[░█▁▂▃▄▅▆▇●○◆▶✓›‖]/g, c => `<span style="display:inline-block;width:1ch;text-align:center">${c}</span>`)
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/[░█■□●○✓·]/g, c => `<span style="display:inline-block;width:1ch;text-align:center">${c}</span>`)
 
 // one line of SGR-coloured text to spans; the state carries across lines as tmux emits it
 function line(text, st) {
@@ -84,8 +84,8 @@ for (const file of readdirSync(dir).filter(f => f.endsWith('.ansi')).sort()) {
   // the pane: from the column of its frame to the right edge, cut as text (each line's
   // SGR codes kept, the cells left of it dropped), so a wide glyph in the chat cannot shift a row
   const plain = lines.map(l => l.replace(/\x1b\[[0-9;:]*m/g, ''))
-  // the pane's frame (0.4) starts right after the dock border: its top-left corner; a toast or a list row can read "headroom" too
-  const col = Math.max(...plain.map(l => l.search(/│╭─{10,}/) + 1).filter(i => i > 0))
+  // the pane: the column of NOW's top-left corner, right after the dock border
+  const col = Math.max(...plain.map(l => l.search(/│╭─ NOW/) + 1).filter(i => i > 0))
   if (Number.isFinite(col)) {
     const cut = l => {
       let seen = 0

@@ -1,9 +1,6 @@
 {
   "modules": ["./register.tsx"],
   "hooks": {
-    "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/headroom.sh\"", "timeout": 5 }] }
-    ],
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/headroom.sh\"", "timeout": 5 }] }
     ],
