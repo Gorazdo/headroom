@@ -28,8 +28,8 @@ const SHADES: Record<string, string> = {
 }
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
-const EMPTY: View = { dir: '', cwd: '', sessionId: '', name: '', color: null, isBusy: false, now: null, milestone: null, ref: null, folders: {}, agents: null, notes: {}, lastStopAt: null, touched: {}, at: 0 }
-const view = atom({ plugin: 'headroom', key: 'view' } as const, EMPTY, { shape: 'view-v2' })
+const EMPTY: View = { dir: '', cwd: '', sessionId: '', name: '', color: null, colors: {}, isBusy: false, now: null, milestone: null, ref: null, folders: {}, agents: null, notes: {}, lastStopAt: null, touched: {}, at: 0 }
+const view = atom({ plugin: 'headroom', key: 'view' } as const, EMPTY, { shape: 'view-v3' })
 
 // ---- drawing: lines of segments, a pure function of the view and the room ----
 
@@ -102,10 +102,11 @@ function bar(fills: [number, string][], total: number, room: number): Seg[] {
 }
 
 type Kind = 'here' | 'waits' | 'work' | 'idle' | 'old'
-type Chat = { name: string; kind: Kind; note: Note | undefined; group: 'mile' | 'none' | 'away' }
+type Chat = { name: string; kind: Kind; note: Note | undefined; group: 'mile' | 'none' | 'away'; color: string | undefined }
 const RANK = { here: 0, waits: 1, work: 2, idle: 3, old: 4 }
 // state is the mark and the tone alone: this chat ● in its colour, the one waiting on you ◉ bold, working ●, idle ○ and old · dimmed
-const DOT = { here: '●', waits: '◉', work: '●', idle: '○', old: '·' }
+// this chat is ▸ (the mark MILESTONE gives this chat's ticket) in bold, since other chats now wear their colours too
+const DOT = { here: '▸', waits: '◉', work: '●', idle: '○', old: '·' }
 const BAR = 10 // CHATS bars: one column, one width
 // the issue's page, for a link; no URL text is drawn
 const issueUrl = (ref: string | null, n?: number) => {
@@ -126,7 +127,7 @@ function chatsOf(v: View): Chat[] {
       const ref = note?.ref || v.folders[a.cwd] || ''
       // ponytail: a chat in this folder on another milestone is listed under "no milestone"; one group per milestone if that ever happens
       const group = v.ref && ref === v.ref ? 'mile' : isNear(a.cwd, v.cwd) ? 'none' : 'away'
-      return { name: a.name, kind, note, group } as Chat
+      return { name: a.name, kind, note, group, color: SHADES[v.colors[a.sessionId] ?? ''] } as Chat
     })
     .sort((a, b) => RANK[a.kind] - RANK[b.kind])
 }
@@ -212,7 +213,9 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
   const row = (c: Chat, w: number): Line => {
     const s = c.note
     const isDim = c.kind === 'idle' || c.kind === 'old'
-    const tone: Partial<Seg> = c.kind === 'here' ? { c: accent, bold: true } : c.kind === 'waits' ? { bold: true } : isDim ? { c: MUTED } : {}
+    // the chat's own /color; idle and old dim it (plain grey without one)
+    const hue = c.kind === 'here' ? accent : isDim ? (c.color ? dimmed(c.color) : MUTED) : c.color
+    const tone: Partial<Seg> = { c: hue, bold: c.kind === 'here' || c.kind === 'waits' }
     const nameW = w - 2 - 1 - BAR
     const tag = c.note?.ticket ? `#${c.note.ticket}` : ''
     const isTag = tag && len(c.name) + 1 + len(tag) <= nameW
@@ -220,7 +223,7 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
       ? [{ t: `${c.name} `, ...tone }, { t: tag, ...tone, href: issueUrl(s?.ref || v.ref, c.note?.ticket) }, { t: `${' '.repeat(nameW - len(c.name) - 1 - len(tag))} ` }]
       : [{ t: `${pad(c.name, nameW)} `, ...tone }]
     const cells: Line = s?.total
-      ? bar(c.kind === 'here' ? [[s.done, dimmed(accent)], [s.doing, accent]] : [[s.done + s.doing, isDim ? MUTED : 'text']], s.total, BAR)
+      ? bar(c.kind === 'here' ? [[s.done, dimmed(accent)], [s.doing, accent]] : [[s.done + s.doing, hue ?? 'text']], s.total, BAR)
       : [{ t: 'no steps', c: MUTED }]
     return [{ t: `${DOT[c.kind]} `, ...tone }, ...label, ...cells, { t: ' '.repeat(BAR - width(cells)) }]
   }
@@ -359,17 +362,57 @@ async function refreshAgents($: $) {
   } catch {}
 }
 
-// the chat's colour: the last {"type":"agent-color"} row of its transcript (written by /color).
-// ponytail: reads the transcript's last 4 MB; the row is written again as the chat goes on
-async function refreshColor($: $) {
+// each chat's colour: the last {"type":"agent-color"} row of its transcript (written by /color), at
+// ~/.claude/projects/<folder>/<session id>.jsonl. Read incrementally: the tail on first sight (the row is written
+// again as a chat goes on), then only the bytes added since; nothing when size and mtime are unchanged.
+// ponytail: module memory, so a reload reads each tail once more
+const seen = new Map<string, { path: string | null; size: number; mtimeMs: number; color: string | null; at: number }>()
+const lastColor = (text: string) => [...text.matchAll(/"type":"agent-color","agentColor":"([a-z]+)"/g)].at(-1)?.[1] ?? null
+async function colorOf($: $, sid: string, guess: string | null, root: string, at: number): Promise<string | null> {
+  let c = seen.get(sid)
+  if (!c?.path) {
+    // the folder named after the chat's cwd on every poll (a new chat writes its transcript late), else every
+    // project folder at most each 10 min (a worktree chat may sit under its repo; an old chat may have none)
+    let path = guess && (await $.fs.stat(guess).then(() => guess).catch(() => null))
+    const isScan = !path && root && (!c || at - c.at > 10 * MIN)
+    if (isScan) {
+      const dirs = await $.fs.list(root).catch(() => [])
+      for (const d of dirs) {
+        if (d.kind !== 'dir') continue
+        const p = `${root}/${d.name}/${sid}.jsonl`
+        if (await $.fs.stat(p).then(() => true).catch(() => false)) {
+          path = p
+          break
+        }
+      }
+    }
+    c = { path: path || null, size: 0, mtimeMs: 0, color: null, at: isScan || !c ? at : c.at }
+    seen.set(sid, c)
+  }
+  if (!c.path) return null
+  const st = await $.fs.stat(c.path).catch(() => null)
+  if (!st || (st.size === c.size && st.mtimeMs === c.mtimeMs)) return c.color
+  const from = st.size < c.size || !c.size ? Math.max(0, st.size - 4_194_304) : c.size
+  const text = await $.fs.read(c.path, { offset: from }).catch(() => '')
+  c.color = lastColor(text) ?? (from === c.size ? c.color : null)
+  c.size = st.size
+  c.mtimeMs = st.mtimeMs
+  return c.color
+}
+async function refreshColors($: $) {
   try {
-    const { transcriptPath } = await $.session.info()
-    if (!transcriptPath) return
-    const size = await $.fs.stat(transcriptPath).then(s => s.size)
-    const text = await $.fs.read(transcriptPath, { offset: Math.max(0, size - 4_194_304) })
-    const hits = [...text.matchAll(/"type":"agent-color","agentColor":"([a-z]+)"/g)]
-    const color = hits.at(-1)?.[1] ?? null
-    if (color !== (await read($, view)).color) await update($, view, o => ({ ...o, color }))
+    const v = await read($, view)
+    const own = (await $.session.info().catch(() => null))?.transcriptPath ?? ''
+    const root = own.split('/').slice(0, -2).join('/')
+    const at = await $.clock.now()
+    const colors: Record<string, string> = {}
+    for (const a of v.agents ?? [{ sessionId: v.sessionId, cwd: v.cwd } as Agent]) {
+      const guess = a.sessionId === v.sessionId ? own : root ? `${root}/${a.cwd.replace(/[^a-zA-Z0-9]/g, '-')}/${a.sessionId}.jsonl` : null
+      const c = await colorOf($, a.sessionId, guess || null, root, at)
+      if (c) colors[a.sessionId] = c
+    }
+    const color = colors[v.sessionId] ?? null
+    if (JSON.stringify([color, colors]) !== JSON.stringify([v.color, v.colors])) await update($, view, o => ({ ...o, color, colors }))
   } catch {}
 }
 
@@ -480,11 +523,11 @@ export const register: Register = on => {
     $.clock.every(2000, async () => {
       await load($)
       polls++
-      if (polls % 15 === 0) await Promise.all([refreshAgents($), refreshColor($)])
+      if (polls % 15 === 0) await refreshAgents($).then(() => refreshColors($))
       if (polls % 150 === 0) await refreshMilestone($)
     })
     await load($)
-    void Promise.all([refreshAgents($), refreshColor($), refreshMilestone($)])
+    void Promise.all([refreshAgents($).then(() => refreshColors($)), refreshMilestone($)])
     void $.ui.open({ id: PANE, title: 'headroom', columns: COLUMNS })
     return result
   })

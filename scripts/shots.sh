@@ -85,6 +85,10 @@ prep
   ev 6900 Stop x2
 } >"$data/activity.jsonl"
 jq -n --arg p "$proj" '{($p): "Gorazdo/neurofolio#1257"}' >"$data/milestones.json"
+# fixture chats' /color: one agent-color row each in a transcript beside this run's own (f4, f5: none, plain)
+tdir="$HOME/.claude/projects/$(printf %s "$proj" | tr -c 'a-zA-Z0-9\n' -)"
+mkdir -p "$tdir"
+for fc in f1:red f2:green f3:orange; do echo "{\"type\":\"agent-color\",\"agentColor\":\"${fc#*:}\"}" >"$tdir/${fc%%:*}.jsonl"; done
 start 170 44
 until_shows '╭─ CHATS'
 id=$(sid)
@@ -106,6 +110,7 @@ for size in "30 02-rows-22" "48 03-rows-40" "68 04-rows-60" "20 05-under-minimum
   shot "$2"
 done
 tm kill-server
+rm -f "$tdir"/f[1-5].jsonl
 
 # ---- 06 live: the chat colour from /color, one real call of the now tool keyed by this session ----
 prep

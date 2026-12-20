@@ -13,6 +13,7 @@ export type View = {
   sessionId: string
   name: string // this chat's name in `claude agents`; follows /rename
   color: string | null // the /color name from the transcript; null: the fallback teal
+  colors: Record<string, string> // every chat's /color name, by session id; absent: plain
   isBusy: boolean // Claude's turn
   now: Now | null
   ref: string | null // owner/repo#number: this chat's own, else its folder's

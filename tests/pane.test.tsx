@@ -53,6 +53,10 @@ function world(on: On, files: Map<string, string>) {
     return text === undefined ? { deny: `ENOENT ${e.path}` } : { value: { kind: 'file', size: text.length, mtimeMs: 0, isLink: false } }
   })
   on('fs.write', (_, e) => (files.set(e.path, e.text), { value: undefined }))
+  on('fs.list', (_, e) => {
+    const names = new Set([...files.keys()].filter(k => k.startsWith(`${e.path}/`)).map(k => k.slice(e.path.length + 1).split('/')[0] ?? ''))
+    return { value: [...names].map(name => ({ name, kind: files.has(`${e.path}/${name}`) ? 'file' : 'dir', size: 0, mtimeMs: 0, isLink: false })) }
+  })
   on('process.run', (_, e) => {
     runs.push([...e.argv])
     const out = e.argv[0] === 'claude' ? AGENTS : e.argv[2]?.includes('sub_issues') ? SUBS : { title: 'Map — x', labels: [{ name: 'wayfinder:map' }] }
@@ -193,7 +197,7 @@ test('chats: grouped by milestone, each with its own bar or "no steps"; old chat
   const chats = ls.slice(at, ls.findIndex((l, i) => i > at && l.startsWith('╰')) + 1).join('\n')
   expect(ls[at + 1]).toMatch(/2 waits · 1 ticket closed today/)
   // the waiting chat ◉ first after this one; no counts, no state words; 9 steps still ▰▱, one cell each
-  expect(chats).toMatch(/Headless v1[\s\S]*├ ● Pane for headroom +no steps +│\n│ ├ ◉ Nine steps +▰▰▱{7} +│\n│ └ ● Factory #1259 +▰▰▱ +│/)
+  expect(chats).toMatch(/Headless v1[\s\S]*├ ▸ Pane for headroom +no steps +│\n│ ├ ◉ Nine steps +▰▰▱{7} +│\n│ └ ● Factory #1259 +▰▰▱ +│/)
   expect(chats).toMatch(/no milestone\s*│\n│ └ · Live MDX Components +no steps +│/)
   expect(chats).toMatch(/other folders\s*│\n│ └ ○ Heating +no steps +│/)
   expect(chats).not.toMatch(/█|░|\d\/\d|works|idle|\bhere\b/)
@@ -202,12 +206,23 @@ test('chats: grouped by milestone, each with its own bar or "no steps"; old chat
   expect(new Set(cols).size).toBe(1)
 })
 
-test('the chat colour: the last agent-color row of the transcript, our own shade of it', async ($, on) => {
-  const files = new Map([[TRANSCRIPT, '{"type":"agent-color","agentColor":"green","sessionId":"x"}\n{"type":"agent-color","agentColor":"purple","sessionId":"x"}\n']])
+test('every chat in its own colour: the last agent-color row of its transcript; idle dims it; none stays plain', async ($, on) => {
+  const row = (c: string) => `{"type":"agent-color","agentColor":"${c}","sessionId":"x"}\n`
+  const files = new Map([
+    [TRANSCRIPT, row('green') + row('purple')],
+    // a worktree chat: its transcript sits under another folder, found by the scan
+    [`${HOME}/.claude/projects/w-app/b.jsonl`, row('blue')],
+    // an idle chat, under the folder named after its cwd
+    [`${HOME}/.claude/projects/-w-heat/d.jsonl`, row('orange')],
+  ])
   const { clock } = world(on, files)
   await $.session.start(START)
   await settle(clock)
   const ui = await $.ui.mount(pane(40))
-  expect((await ui.findAll({ type: 'Text', text: /^Pane for headroom$/ })).map(t => t.props.color)).toContain('#b48cf2')
+  const colorOf = async (re: RegExp) => (await ui.findAll({ type: 'Text', text: re })).map(t => t.props.color)
+  expect(await colorOf(/^Pane for headroom$/)).toContain('#b48cf2')
+  expect(await colorOf(/^Factory /)).toContain('#6ea8fe')
+  expect(await colorOf(/^Heating +$/)).toContain('#b88a6d')
+  expect(await colorOf(/^Nine steps +$/)).toEqual([undefined])
   await ui.unmount()
 })

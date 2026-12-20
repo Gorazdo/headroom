@@ -1,7 +1,7 @@
 {
   "name": "headroom",
   "description": "Working-memory companion: a calm read-only side pane (now, steps, milestone, chats), a status line and structured reports",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "author": {
     "name": "gorazdo"
   },
