@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The visual loop: drives a real `claude --plugin-dir <repo>` in tmux and writes PNGs to shots/ (gitignored).
 # One command: bash scripts/shots.sh
-#   01 the empty state · 02–04 the pane at about 20, 22, 40 and 60 rows · 05 well under the minimum
+#   01 the empty state · 02–04 the pane at about 22, 40 and 60 rows (this chat tied to a ticket, others with and without) · 05 under the minimum
 #   06 live: /color purple and one real `now` tool call (haiku, a few cents) · 07 the status line in a narrow window
 # Never touches your real data: HEADROOM_DIR points at shots/.data, the chats are fixtures plus this run's own.
 # Every claude it starts lives in this tmux server and ends with it. Outside 06 the model is unreachable.
@@ -48,12 +48,12 @@ exec "$REAL_CLAUDE" "$@"
 WRAP
 chmod +x "$out/.bin/claude"
 aug=$(($(date -j -f %Y-%m-%d 2026-08-04 +%s) * 1000))
-jq -n --argjson aug "$aug" --argjson t "$(($(date +%s) * 1000 - 3600000))" '[
-  {sessionId: "f1", name: "Software factory research and plan", kind: "interactive", status: "busy", startedAt: $t},
-  {sessionId: "f2", name: "Slow Ask page on HDD", kind: "interactive", status: "busy", startedAt: $t},
-  {sessionId: "f3", name: "supabase-preview-deploy-fix", kind: "interactive", status: "idle", startedAt: $t},
-  {sessionId: "f4", name: "Live MDX Components", kind: "background", state: "blocked", startedAt: $aug},
-  {sessionId: "f5", name: "TRL-6 | Work", kind: "background", state: "blocked", startedAt: $aug}]' >"$out/.chats.json"
+jq -n --arg p "$proj" --argjson aug "$aug" --argjson t "$(($(date +%s) * 1000 - 3600000))" '[
+  {sessionId: "f1", cwd: $p, name: "Software factory research and plan", kind: "interactive", status: "busy", startedAt: $t},
+  {sessionId: "f2", cwd: $p, name: "Slow Ask page on HDD", kind: "interactive", status: "busy", startedAt: $t},
+  {sessionId: "f3", cwd: "/w/other", name: "supabase-preview-deploy-fix", kind: "interactive", status: "idle", startedAt: $t},
+  {sessionId: "f4", cwd: $p, name: "Live MDX Components", kind: "background", state: "blocked", startedAt: $aug},
+  {sessionId: "f5", cwd: $p, name: "TRL-6 | Work", kind: "background", state: "blocked", startedAt: $aug}]' >"$out/.chats.json"
 
 start() { # <columns> <rows> [live: a reachable model, haiku]
   local model="ANTHROPIC_BASE_URL=http://127.0.0.1:9 claude"
@@ -75,7 +75,7 @@ prep() { rm -rf "$data" && mkdir -p "$data"; }
 # ---- 01 the empty state: no note, no milestone, an empty log ----
 prep
 start 170 44
-until_shows '╭─ NOW' && until_shows 'nothing noted yet' && until_shows 'waits on you' 40 && shot 01-empty
+until_shows '╭─ NOW' && until_shows 'nothing noted yet' && until_shows 'no milestone' 40 && shot 01-empty
 
 # ---- 02–05 the full pane at three heights and under the minimum ----
 prep
@@ -90,12 +90,15 @@ until_shows '╭─ NOW'
 id=$(sid)
 [ -n "$id" ] && [ "$id" != null ] || { echo "FAIL no session id for the shots session"; fail=1; }
 mkdir -p "$data/now"
-jq -n '{now: "Porting the approved pane into the plugin", next: "Open the PNGs and say what reads as a mess",
+# two fixture chats noted steps: one on the milestone with a ticket, one with no milestone and no ticket
+jq -n '{steps: [{t: "a", state: "done"}, {t: "b", state: "done"}, {t: "c", state: "doing"}, {t: "d", state: "planned"}], milestone: "Gorazdo/neurofolio#1257", ticket: 1264}' >"$data/now/f1.json"
+jq -n '{steps: [{t: "a", state: "done"}, {t: "b", state: "planned"}]}' >"$data/now/f2.json"
+jq -n '{milestone: "Gorazdo/neurofolio#1257", ticket: 1262, now: "Porting the approved pane into the plugin", next: "Open the PNGs and say what reads as a mess",
   steps: [{t: "Read the approved layout", state: "done"}, {t: "Port the pane", state: "done"}, {t: "Take real-frame shots", state: "doing"},
           {t: "Run the checks", state: "planned"}, {t: "Ship 1.0.0", state: "planned"}, {t: "Update the marketplace", state: "planned"}]}' >"$data/now/$id.json"
-until_shows 'Headless v1' 60 && until_shows 'closed' && until_shows 'Take real-frame shots' && until_shows "6 chats" 40
+until_shows "Headless v1" 60 && until_shows "for #1262" && until_shows "▸ " && until_shows "Take real-frame shots" && until_shows "other folders" 40
 # the pane gets about 8 rows fewer than the terminal
-for size in "28 02-rows-20" "30 02b-rows-22" "48 03-rows-40" "68 04-rows-60" "22 05-under-minimum"; do
+for size in "30 02-rows-22" "48 03-rows-40" "68 04-rows-60" "20 05-under-minimum"; do
   set -- $size
   tm resize-window -t s -x 170 -y "$1"
   nap 3

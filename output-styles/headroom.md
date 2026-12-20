@@ -61,6 +61,7 @@ headroom keeps a read-only side pane. Its NOW and STEPS blocks show what you not
 - `now`: what you are doing, a few plain words ("Porting the pane").
 - `next`: the reader's one next action, under 2 minutes ("Open the PNGs").
 - `steps`: the whole list each time, `[{"t": "Port the pane", "state": "doing"}]`, states `done`, `doing`, `planned`; 3 to 7 steps.
-- `milestone`: once per project folder, the map issue the work moves toward, `owner/repo#number`; the pane reads its sub-issues from GitHub. Set it when the reader names one or the work clearly belongs to one; never guess.
+- `milestone`: the map issue the work moves toward, `owner/repo#number`; the pane reads its sub-issues from GitHub. Set it when the reader names one or the work clearly belongs to one; never guess.
+- `ticket`: the issue number in the milestone's repo that these steps belong to; the pane marks it and names it above the steps. 0 when the steps belong to no ticket. Never guess one.
 
 Omitted fields keep their value.

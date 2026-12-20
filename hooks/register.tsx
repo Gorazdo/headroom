@@ -1,16 +1,17 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Agent, Milestone, Now, Today, View } from '../types'
+import type { Agent, Milestone, Note, Now, View } from '../types'
 
 // headroom 1.0: a read-only side pane. No keys, no buttons, nothing sends a prompt or starts a session.
-// One header row (this chat's name, in its colour), then five outlined blocks, always in this order,
+// One header row (this chat's name, in its colour), then four outlined blocks, always in this order,
 // each a fixed share of the rows under the header whatever they hold:
-//   NOW 20 % · STEPS 20 % · MILESTONE 25 % · CHATS 20 % · TODAY 15 %
+//   NOW 25 % · STEPS 20 % · MILESTONE 20 % · CHATS 35 %
 // Too much is cut with "+N more"; too little leaves air inside the frame. Below MIN_ROWS each block is
 // one line: its title and its most telling value.
-// Sources: NOW and STEPS, the agent's `now` tool (one file per chat); MILESTONE, `gh` on a slow poll with
-// a cache on disk; CHATS, `claude agents --json`; TODAY, the activity log the bash hook writes.
+// Sources: NOW and STEPS, the agent's `now` tool (one file per chat, which also ties the chat to a milestone
+// and a ticket); MILESTONE, `gh` on a slow poll with a cache on disk; CHATS, `claude agents --json` and every
+// chat's note. The activity log gives "Claude finished N min ago" and when a chat was last touched.
 
 type $ = EngineInterface
 const PANE = 'headroom'
@@ -18,7 +19,6 @@ const COLUMNS = 42
 const MIN = 60_000
 const H = 60 * MIN
 const D = 24 * H
-const PAUSE = 15 * MIN // a break: 15 min with no prompts
 const OLD = 7 * D // a chat blocked and untouched this long is old: dim, never waiting
 const MUTED = 'inactive'
 const FALLBACK = 'planMode' // the theme's teal, when the chat has no colour
@@ -28,19 +28,17 @@ const SHADES: Record<string, string> = {
 }
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
-const EMPTY: View = { dir: '', cwd: '', sessionId: '', name: '', color: null, isBusy: false, now: null, milestone: null, ref: null, agents: null, today: null, lastStopAt: null, touched: {}, at: 0 }
-const view = atom({ plugin: 'headroom', key: 'view' } as const, EMPTY, { shape: 'view-v1' })
+const EMPTY: View = { dir: '', cwd: '', sessionId: '', name: '', color: null, isBusy: false, now: null, milestone: null, ref: null, folders: {}, agents: null, notes: {}, lastStopAt: null, touched: {}, at: 0 }
+const view = atom({ plugin: 'headroom', key: 'view' } as const, EMPTY, { shape: 'view-v2' })
 
 // ---- drawing: lines of segments, a pure function of the view and the room ----
 
 type Seg = { t: string; c?: string; dim?: boolean; bold?: boolean }
 type Line = Seg[]
-type Key = 'now' | 'steps' | 'mile' | 'chats' | 'today'
-const ORDER: Key[] = ['now', 'steps', 'mile', 'chats', 'today']
-const PCT: Record<Key, number> = { now: 30, steps: 20, mile: 15, chats: 20, today: 15 }
-const TITLE: Record<Key, [string, string]> = {
-  now: ['NOW', 'this chat'], steps: ['STEPS', 'this chat'], mile: ['MILESTONE', 'this project'], chats: ['CHATS', 'everywhere'], today: ['TODAY', 'everywhere'],
-}
+type Key = 'now' | 'steps' | 'mile' | 'chats'
+const ORDER: Key[] = ['now', 'steps', 'mile', 'chats']
+const PCT: Record<Key, number> = { now: 25, steps: 20, mile: 20, chats: 35 }
+const TITLE: Record<Key, [string, string]> = { now: ['NOW', 'this chat'], steps: ['STEPS', 'this chat'], mile: ['MILESTONE', 'this project'], chats: ['CHATS', 'everywhere'] }
 
 const len = (s: string) => [...s].length
 const clip = (s: string, n: number) => (len(s) > n ? `${[...s].slice(0, Math.max(1, n - 1)).join('')}…` : s)
@@ -83,22 +81,7 @@ export const MIN_ROWS = (() => {
 export const chatColor = (name: string | null) => (name && SHADES[name]) || FALLBACK
 // STEPS: the same hue, dimmed. The engine draws dimColor as plain grey, so the shade is mixed here: halfway to mid-grey
 const dimmed = (c: string) =>
-  c.startsWith("#") ? `#${[1, 3, 5].map(i => Math.round((parseInt(c.slice(i, i + 2), 16) + 128) / 2).toString(16).padStart(2, "0")).join("")}` : "#4f9188"
-
-type Chat = { name: string; kind: 'here' | 'work' | 'idle' | 'waits' | 'old'; right: string }
-function chatsOf(v: View): Chat[] {
-  return (v.agents ?? []).map(a => {
-    const touched = Math.max(a.startedAt ?? 0, v.touched[a.sessionId] ?? 0)
-    const isBlocked = a.state === 'blocked' || a.status === 'waiting'
-    if (a.sessionId === v.sessionId) return { name: a.name, kind: 'here', right: v.isBusy ? 'working' : 'your turn' }
-    if (isBlocked && touched && v.at - touched >= OLD) return { name: a.name, kind: 'old', right: `old · ${MONTHS[new Date(touched).getMonth()]}` }
-    if (isBlocked) return { name: a.name, kind: 'waits', right: 'waits on you' }
-    if (a.status === 'busy' || a.state === 'working') return { name: a.name, kind: 'work', right: 'working' }
-    return { name: a.name, kind: 'idle', right: 'idle' }
-  })
-}
-const RANK = { here: 0, waits: 1, work: 2, idle: 3, old: 4 }
-const GLYPH = { here: '●', waits: '●', work: '●', idle: '○', old: '·' }
+  c.startsWith('#') ? `#${[1, 3, 5].map(i => Math.round((parseInt(c.slice(i, i + 2), 16) + 128) / 2).toString(16).padStart(2, '0')).join('')}` : '#4f9188'
 
 // a progress bar, filled from the left by count: ▰ per filled item in its colour, ▱ for the rest; █░ scaled when the items do not fit
 function bar(fills: [number, string][], total: number, room: number): Seg[] {
@@ -111,116 +94,146 @@ function bar(fills: [number, string][], total: number, room: number): Seg[] {
   for (const [k, c] of fills) {
     sum += k
     const to = Math.round((n * sum) / total)
-    if (to > at) out.push({ t: (isFit ? "▰" : "█").repeat(to - at), c })
+    if (to > at) out.push({ t: (isFit ? '▰' : '█').repeat(to - at), c })
     at = Math.max(at, to)
   }
-  if (n > at) out.push({ t: (isFit ? "▱" : "░").repeat(n - at), c: MUTED })
+  if (n > at) out.push({ t: (isFit ? '▱' : '░').repeat(n - at), c: MUTED })
   return out
 }
 
-// one: the line a block shows when it has a single row, when that is not its first head line
-type Content = { short: string; head: Line[]; list: Line[]; start: number; one?: Line }
+type Kind = 'here' | 'waits' | 'work' | 'idle' | 'old'
+type Chat = { name: string; kind: Kind; note: Note | undefined; group: 'mile' | 'none' | 'away' }
+const RANK = { here: 0, waits: 1, work: 2, idle: 3, old: 4 }
+const DOT = { here: '●', waits: '●', work: '●', idle: '○', old: '·' }
+const WORD = { here: 'here', waits: 'waits', work: 'works', idle: 'idle', old: 'old' }
+// a worktree under the project folder counts as the same folder
+const isNear = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
+
+function chatsOf(v: View): Chat[] {
+  return (v.agents ?? [])
+    .map(a => {
+      const touched = Math.max(a.startedAt ?? 0, v.touched[a.sessionId] ?? 0)
+      const isBlocked = a.state === 'blocked' || a.status === 'waiting'
+      const kind: Kind =
+        a.sessionId === v.sessionId ? 'here' : isBlocked && touched && v.at - touched >= OLD ? 'old' : isBlocked ? 'waits' : a.status === 'busy' || a.state === 'working' ? 'work' : 'idle'
+      const note = v.notes[a.sessionId]
+      const ref = note?.ref || v.folders[a.cwd] || ''
+      // ponytail: a chat in this folder on another milestone is listed under "no milestone"; one group per milestone if that ever happens
+      const group = v.ref && ref === v.ref ? 'mile' : isNear(a.cwd, v.cwd) ? 'none' : 'away'
+      return { name: a.name, kind, note, group } as Chat
+    })
+    .sort((a, b) => RANK[a.kind] - RANK[b.kind])
+}
+
+// one block's words: `head` sits right under the title, then a ├──┤ rule, then `list`, cut from `start`
+type Content = { short: string; head: Line[]; list: Line[]; start: number }
 
 function content(k: Key, v: View, cw: number, accent: string): Content {
   const lr = (l: string, r: string, lc: Partial<Seg> = {}, rc: Partial<Seg> = { c: MUTED }): Line =>
     r ? [{ t: pad(l, cw - len(r) - 1), ...lc }, { t: ` ${r}`, ...rc }] : [{ t: clip(l, cw), ...lc }]
-  const quiet = (s: string): Line[] => wrap(s, cw).map(t => [{ t, c: MUTED }])
+  const quiet = (s: string): Line[] => [[{ t: clip(s, cw), c: MUTED }]]
   const mine = !v.isBusy
+  const m = v.milestone
+  const ticket = v.now?.ticket
   if (k === 'now') {
     const turn = mine ? 'Your move' : 'Claude is working'
     const n = v.now
     const head: Line[] = [[{ t: turn, c: accent, bold: true }]]
-    if (!n) return { short: `${turn} · nothing noted yet`, head: [...head, ...quiet("nothing noted yet")], list: [], start: 0 }
-    const main = mine ? n.next || n.now : n.now || n.next
-    for (const t of wrap(main ?? '', cw).slice(0, 2)) head.push([{ t, bold: true }])
-    const then = mine ? (v.lastStopAt ? `Claude finished ${ago(Math.max(0, v.at - v.lastStopAt))} ago` : '') : n.next ? `then you: ${n.next}` : ''
+    const main = mine ? n?.next || n?.now : n?.now || n?.next
+    if (!main) return { short: `${turn} · nothing noted yet`, head: [...head, ...quiet('nothing noted yet')], list: [], start: 0 }
+    for (const t of wrap(main, cw).slice(0, 2)) head.push([{ t, bold: true }])
+    const then = mine ? (v.lastStopAt ? `Claude finished ${ago(Math.max(0, v.at - v.lastStopAt))} ago` : '') : n?.next ? `then you: ${n.next}` : ''
     if (then) head.push([{ t: clip(then, cw), c: MUTED }])
-    return { short: clip(main || turn, 40), head, list: [], start: 0 }
+    return { short: clip(main, 40), head, list: [], start: 0 }
   }
   if (k === 'steps') {
     const steps = v.now?.steps ?? []
-    if (!steps.length) return { short: 'no steps yet', head: quiet("no steps yet"), list: [], start: 0 }
+    if (!steps.length) return { short: 'no steps yet', head: quiet('no steps yet'), list: [], start: 0 }
     const count = (s: string) => steps.filter(x => x.state === s).length
-    const label = [count('done') && `${count('done')} done`, count('doing') && `${count('doing')} now`, count('planned') && `${count('planned')} next`].filter(Boolean).join(' · ')
+    const tail = `${count('done')}/${steps.length}`
+    const rest = ` steps${count('doing') ? ` · ${count('doing')} now` : ''}`
+    const cells = bar([[count('done'), dimmed(accent)], [count('doing'), accent]], steps.length, cw - len(tail) - len(rest) - 2)
+    const title = m?.items.find(it => it.n === ticket)?.t
+    const tie: Line = ticket ? [{ t: 'for ', c: MUTED }, { t: `#${ticket}`, c: accent, bold: true }, { t: clip(title ? ` ${title}` : '', cw - 5 - len(String(ticket))) }] : quiet('not tied to a ticket')[0] ?? []
     const mark = (s: string): Seg => (s === 'done' ? { t: '✓', c: MUTED } : s === 'doing' ? { t: '●', c: accent, bold: true } : { t: '○' })
-    const strip = bar([[count("done"), dimmed(accent)], [count("doing"), accent]], steps.length, cw - len(label) - 2)
-    const used = width(strip)
     return {
-      short: label,
-      head: [[...strip, { t: ' '.repeat(Math.max(0, cw - used - len(label))) }, { t: label, c: MUTED }]],
+      short: `${tail}${rest}`,
+      head: [[...cells, { t: '  ' }, { t: tail, bold: true }, { t: rest, c: MUTED }], tie],
       list: steps.map(s => [mark(s.state), { t: clip(` ${s.t}`, cw - 1), ...(s.state === 'doing' ? { bold: true } : s.state === 'done' ? { c: MUTED } : {}) }]),
       start: Math.max(0, steps.findIndex(s => s.state !== 'done')),
     }
   }
   if (k === 'mile') {
-    const m = v.milestone
-    if (!v.ref) return { short: "no milestone yet", head: quiet("no milestone yet"), list: [], start: 0 }
-    if (!m) return { short: v.ref, head: quiet(`Reading ${v.ref} from GitHub…`), list: [], start: 0 }
+    if (!v.ref) return { short: 'no milestone yet', head: quiet('no milestone yet'), list: [], start: 0 }
+    if (!m) return { short: v.ref, head: quiet(`reading ${v.ref}…`), list: [], start: 0 }
     const total = m.items.length
     const done = m.items.filter(i => i.closed).length
-    const label = total ? `${done} of ${total} closed` : 'no tickets yet'
-    const room = cw - len(label) - 2
-    const cells = bar([[done, "suggestion"]], total, room)
-    const used = width(cells)
+    const tail = total ? [{ t: ` ${done}/${total}`, bold: true }, { t: ' tickets', c: MUTED }] : [{ t: ' no tickets yet', c: MUTED }]
+    const name = clip(m.title, Math.max(8, cw - width(tail) - Math.min(total, 10) - 1))
+    const cells = bar([[done, 'suggestion']], total, cw - len(name) - 1 - width(tail))
+    const at = m.items.findIndex(i => i.n === ticket)
     return {
-      short: label,
-      head: [[{ t: clip(m.title, cw), bold: true }], [...cells, { t: ' '.repeat(Math.max(0, cw - used - len(label))) }, { t: label, bold: true }]],
-      one: [...cells, { t: " ".repeat(Math.max(0, cw - used - len(label))) }, { t: label, bold: true }],
-      list: m.items.map(it => lr(`${it.closed ? '✓' : '○'} ${it.t}`, it.kind, it.closed ? { c: MUTED } : {})),
-      start: Math.max(0, m.items.findIndex(i => !i.closed)),
+      short: total ? `${done}/${total} tickets` : 'no tickets yet',
+      head: [[{ t: `${name} `, bold: true }, ...cells, ...tail]],
+      list: m.items.map(it =>
+        it.n === ticket ? lr(`▸ ${it.t}`, it.kind, { c: accent, bold: true }) : lr(`${it.closed ? '✓' : '○'} ${it.t}`, it.kind, it.closed ? { c: MUTED } : {}),
+      ),
+      start: at >= 0 ? at : Math.max(0, m.items.findIndex(i => !i.closed)),
     }
   }
-  if (k === 'chats') {
-    if (!v.agents) return { short: 'reading…', head: quiet('Reading your chats…'), list: [], start: 0 }
-    const chats = chatsOf(v).sort((a, b) => RANK[a.kind] - RANK[b.kind])
-    const label = `${chats.length} chat${chats.length === 1 ? '' : 's'}`
-    const fit = Math.max(0, Math.floor((cw - len(label)) / 2))
-    const tone = (c: Chat): Partial<Seg> => (c.kind === 'here' ? { c: accent, bold: true } : c.kind === 'idle' || c.kind === 'old' ? { c: MUTED } : {})
-    const strip: Seg[] = chats.slice(0, fit).flatMap((c, i) => [...(i ? [{ t: ' ' }] : []), { t: GLYPH[c.kind], ...tone(c) }])
-    const waits = chats.filter(c => c.kind === 'waits' || (c.kind === 'here' && !v.isBusy))
-    const say = !waits.length ? 'nothing is waiting on you' : waits.length === 1 ? `one chat waits on you: ${waits[0]?.kind === 'here' ? 'this one' : waits[0]?.name}` : `${waits.length} chats wait on you`
-    return {
-      short: waits.length ? `${label} · ${waits.length} wait${waits.length === 1 ? 's' : ''}` : `${label} · nothing waits`,
-      head: [[...strip, { t: ' '.repeat(Math.max(1, cw - width(strip) - len(label))) }, { t: label, c: MUTED }], [{ t: clip(say, cw) }]],
-      list: chats.map(c => lr(`${GLYPH[c.kind]} ${c.name}`, c.right, tone(c), c.kind === 'here' ? { c: accent } : { c: MUTED })),
-      start: 0,
-    }
+  if (!v.agents) return { short: 'reading…', head: quiet('reading your chats…'), list: [], start: 0 }
+  const chats = chatsOf(v)
+  const waits = chats.filter(c => c.kind === 'waits' || (c.kind === 'here' && mine)).length
+  const day = (t: number) => new Date(t).toDateString()
+  const closed = m ? m.items.filter(i => i.closedAt && day(Date.parse(i.closedAt)) === day(v.at)).length : null
+  const head: Line = [...(waits ? [{ t: String(waits), bold: true }, { t: ' waits' }] : [{ t: 'nothing waits', c: MUTED }])]
+  if (closed !== null) head.push({ t: ' · ', c: MUTED }, { t: String(closed), bold: true }, { t: ` ticket${closed === 1 ? '' : 's'} closed today` })
+  // one chat in one row: mark, name (and its ticket when a cell is free), its own bar and done/total, whose turn
+  const row = (c: Chat, w: number): Line => {
+    const tone: Partial<Seg> = c.kind === 'here' ? { c: accent, bold: true } : c.kind === 'waits' ? { bold: true } : c.kind === 'work' ? {} : { c: MUTED }
+    const nameW = w - 2 - 1 - 12 - 1 - 5
+    const tag = c.note?.ticket ? ` #${c.note.ticket}` : ''
+    const label = tag && len(c.name) + len(tag) <= nameW ? `${c.name}${tag}` : c.name
+    const s = c.note
+    const prog: Line = s?.total
+      ? (() => {
+          const cells = bar(c.kind === 'here' ? [[s.done, dimmed(accent)], [s.doing, accent]] : [[s.done + s.doing, c.kind === 'idle' || c.kind === 'old' ? MUTED : 'text']], s.total, 7)
+          return [...cells, { t: ' '.repeat(8 - width(cells)) }, { t: pad(`${s.done}/${s.total}`, 4), ...(c.kind === 'idle' || c.kind === 'old' ? { c: MUTED } : {}) }]
+        })()
+      : [{ t: pad('no steps', 12), c: MUTED }]
+    return [{ t: `${DOT[c.kind]} ${pad(label, nameW)} `, ...tone }, ...prog, { t: ` ${WORD[c.kind].padStart(5)}`, ...(c.kind === 'here' ? { c: accent } : c.kind === 'waits' ? { bold: true } : { c: MUTED }) }]
   }
-  const t = v.today
-  const pause = !t || t.sincePauseMs === null ? '—' : t.sincePauseMs < 0 ? 'on a pause' : ago(t.sincePauseMs)
-  return {
-    short: t ? `${t.prompts} prompts · ${t.turns} turns` : '—',
-    head: [lr('since last pause', pause, {}, {}), lr('prompts today', String(t?.prompts ?? '—'), {}, {}), lr('Claude turns finished', String(t?.turns ?? '—'), {}, {}), lr('chats you touched', String(t?.chats ?? '—'), {}, {})],
-    list: [],
-    start: 0,
-  }
+  const groups: [Chat['group'], string, string][] = [['mile', m?.title ?? v.ref ?? '', 'suggestion'], ['none', 'no milestone', MUTED], ['away', 'other folders', MUTED]]
+  const list = groups.flatMap(([g, title, c]) => {
+    const kids = chats.filter(x => x.group === g)
+    return kids.length ? [[{ t: clip(title, cw), c, bold: true }], ...kids.map((x, i) => [{ t: i === kids.length - 1 ? '└ ' : '├ ', c: MUTED }, ...row(x, cw - 2)])] : []
+  })
+  return { short: `${chats.length} chats · ${waits ? `${waits} waits` : 'nothing waits'}`, head: [head], list, start: 0 }
 }
 
-// one block in exactly n rows: a frame in the block's colour, its title set into the top border
+// one block in exactly n rows: a frame in the block's colour, its title set into the top border; the head
+// right under it, a ├──┤ rule when there is room, the list cut with "+N more", spare rows as air at the bottom
 function block(k: Key, n: number, v: View, w: number, accent: string): Line[] {
   const cw = w - 4
   const c = content(k, v, cw, accent)
-  const frame: Partial<Seg> = k === 'now' ? { c: accent } : k === "steps" ? { c: dimmed(accent) } : k === 'mile' ? { c: 'suggestion' } : k === 'today' ? { c: MUTED } : {}
-  const room = n - 2
-  const all = [...c.head, ...c.list]
-  let lines: Line[]
-  if (all.length <= room) lines = room >= all.length + 2 ? [[], ...all] : all
-  // two rows or fewer: no row spent on "+N more", the head and then the current item
-  else if (room === 1 && c.one) lines = [c.one]
-  else if (room <= 2) lines = [...c.head, ...c.list.slice(c.start)].slice(0, room)
-  else {
-    const keep = Math.min(c.head.length, room - 1)
-    const rest = room - 1 - keep
+  const frame: Partial<Seg> = k === 'now' ? { c: accent } : k === 'steps' ? { c: dimmed(accent) } : k === 'mile' ? { c: 'suggestion' } : {}
+  const inner = n - 2
+  const isSplit = c.head.length && c.list.length && inner >= c.head.length + 3
+  const top: (Line | 'rule')[] = isSplit ? [...c.head, 'rule'] : c.head
+  const room = inner - top.length
+  let body = c.list
+  if (c.list.length > room) {
+    const rest = Math.max(0, room - 1)
     const from = Math.max(0, Math.min(c.start, c.list.length - rest))
-    const shown = c.list.slice(from, from + rest)
-    lines = [...c.head.slice(0, keep), ...shown, [{ t: `+${all.length - keep - shown.length} more`, c: MUTED }]]
+    body = room > 0 ? [...c.list.slice(from, from + rest), [{ t: `+${c.list.length - rest} more`, c: MUTED }]] : []
   }
-  while (lines.length < room) lines.push([])
+  const rows = [...top, ...body].slice(0, inner)
+  while (rows.length < inner) rows.push([])
   const [title, scope] = TITLE[k]
   const right = clip(scope, Math.max(0, w - len(title) - 9))
   return [
     [{ t: '╭─ ', ...frame }, { t: title, ...frame, bold: true }, { t: ` ${'─'.repeat(Math.max(1, w - 8 - len(title) - len(right)))} `, ...frame }, { t: right, c: MUTED }, { t: ' ─╮', ...frame }],
-    ...lines.map(l => [{ t: '│ ', ...frame }, ...l, { t: ' '.repeat(Math.max(0, cw - width(l))) }, { t: ' │', ...frame }]),
+    ...rows.map(l => (l === 'rule' ? [{ t: `├${'─'.repeat(w - 2)}┤`, ...frame }] : [{ t: '│ ', ...frame }, ...l, { t: ' '.repeat(Math.max(0, cw - width(l))) }, { t: ' │', ...frame }])),
     [{ t: `╰${'─'.repeat(w - 2)}╯`, ...frame }],
   ]
 }
@@ -232,13 +245,14 @@ export function paneLines(v: View, rows: number, w: number): Line[] {
     return [
       name,
       ...ORDER.map(k => {
-        const frame = k === "now" ? accent : k === "steps" ? dimmed(accent) : k === 'mile' ? 'suggestion' : k === 'today' ? MUTED : undefined
+        const frame = k === 'now' ? accent : k === 'steps' ? dimmed(accent) : k === 'mile' ? 'suggestion' : undefined
         return [{ t: pad(TITLE[k][0], 11), c: frame, bold: true }, { t: clip(content(k, v, w - 11, accent).short, w - 11) }]
       }),
     ].slice(0, Math.max(1, rows))
   const sizes = blockSizes(rows)
   return [name, ...ORDER.flatMap((k, i) => block(k, sizes[i] ?? 3, v, w, accent))]
 }
+
 
 // the quiet line under the prompt when the window is too narrow for the pane
 export function statusLine(v: View): string {
@@ -267,11 +281,23 @@ async function load($: $): Promise<void> {
   if (!v.dir) return
   const at = Math.floor((await $.clock.now()) / MIN) * MIN
   const raw = v.sessionId ? await readJson($, nowPath(v)) : null
-  const now: Now | null = raw && typeof raw === 'object' ? { now: str(raw.now), next: str(raw.next), steps: Array.isArray(raw.steps) ? raw.steps.filter(okStep) : [] } : null
-  const ref: string | null = str((await readJson($, milestonesPath(v)))?.[v.cwd]) || null
+  const now: Now | null = raw && typeof raw === 'object' ? { now: str(raw.now), next: str(raw.next), steps: Array.isArray(raw.steps) ? raw.steps.filter(okStep) : [], milestone: str(raw.milestone), ticket: Number(raw.ticket) || 0 } : null
+  const map = await readJson($, milestonesPath(v))
+  const folders: Record<string, string> = map && typeof map === 'object' ? map : {}
+  // this chat's own milestone first, the folder's as the fallback
+  const ref: string | null = now?.milestone || str(folders[v.cwd]) || null
+  // every other chat's note: its steps as counts, its milestone and ticket, for CHATS
+  const notes: Record<string, Note> = {}
+  for (const a of v.agents ?? []) {
+    const n = await readJson($, `${v.dir}/now/${safe(a.sessionId)}.json`)
+    if (!n || typeof n !== 'object') continue
+    const steps = Array.isArray(n.steps) ? n.steps.filter(okStep) : []
+    const count = (s: string) => steps.filter((x: any) => x.state === s).length
+    notes[a.sessionId] = { done: count('done'), doing: count('doing'), total: steps.length, ref: str(n.milestone), ticket: Number(n.ticket) || 0 }
+  }
   const cached = ref ? await readJson($, cachePath(v, ref)) : null
   const milestone: Milestone | null = cached && typeof cached.title === 'string' && Array.isArray(cached.items) ? cached : null
-  // ponytail: reads the last 256 KB of the log, days of work; enough for today
+  // ponytail: reads the last 256 KB of the log, days of work; enough for the last turn and the last touch
   const log = `${v.dir}/activity.jsonl`
   const size = await $.fs.stat(log).then(s => s.size).catch(() => 0)
   const text = size ? await $.fs.read(log, { offset: Math.max(0, size - 262_144) }).catch(() => '') : ''
@@ -287,33 +313,12 @@ async function load($: $): Promise<void> {
   const touched: Record<string, number> = {}
   for (const r of rows) if (r.session_id) touched[r.session_id] = r.t
   const lastStopAt = rows.findLast(r => r.event === 'Stop' && r.session_id === v.sessionId)?.t ?? null
-  const next = { now, ref, milestone: ref && milestone?.ref === ref ? milestone : null, today: countToday(rows, at), touched, lastStopAt, at }
-  const old = { now: v.now, ref: v.ref, milestone: v.milestone, today: v.today, touched: v.touched, lastStopAt: v.lastStopAt, at: v.at }
+  const next = { now, ref, folders, notes, milestone: ref && milestone?.ref === ref ? milestone : null, touched, lastStopAt, at }
+  const old = { now: v.now, ref: v.ref, folders: v.folders, notes: v.notes, milestone: v.milestone, touched: v.touched, lastStopAt: v.lastStopAt, at: v.at }
   if (JSON.stringify(next) !== JSON.stringify(old)) await update($, view, o => ({ ...o, ...next }))
 }
 const str = (x: unknown) => (typeof x === 'string' ? x.trim() : '')
 const okStep = (s: any) => typeof s?.t === 'string' && ['done', 'doing', 'planned'].includes(s.state)
-
-// only what the log holds: no streaks, no targets
-export function countToday(rows: Row[], now: number): Today | null {
-  if (!rows.length) return null
-  const day = (t: number) => new Date(t).toDateString()
-  const today = rows.filter(r => day(r.t) === day(now))
-  const prompts = rows.filter(r => r.event === 'UserPromptSubmit')
-  let sincePauseMs: number | null = null
-  const last = prompts.at(-1)?.t
-  if (last !== undefined) {
-    let i = prompts.length - 1
-    while (i > 0 && (prompts[i]?.t ?? 0) - (prompts[i - 1]?.t ?? 0) < PAUSE) i--
-    sincePauseMs = now - last >= PAUSE ? -1 : Math.max(0, now - (prompts[i]?.t ?? now))
-  }
-  return {
-    prompts: today.filter(r => r.event === 'UserPromptSubmit').length,
-    turns: today.filter(r => r.event === 'Stop').length,
-    chats: new Set(today.filter(r => r.event === 'UserPromptSubmit').map(r => r.session_id)).size,
-    sincePauseMs,
-  }
-}
 
 // `claude agents --json`: every chat, this one's name (it follows /rename) and nothing else
 async function refreshAgents($: $) {
@@ -322,7 +327,7 @@ async function refreshAgents($: $) {
     const list = exitCode === 0 ? JSON.parse(stdout) : null
     if (!Array.isArray(list)) return
     const agents: Agent[] = list.map((a: any) => ({
-      sessionId: String(a.sessionId ?? ''), name: String(a.name ?? a.id ?? '?'), state: a.state, status: a.status, startedAt: Number(a.startedAt) || null,
+      sessionId: String(a.sessionId ?? ''), cwd: String(a.cwd ?? ''), name: String(a.name ?? a.id ?? '?'), state: a.state, status: a.status, startedAt: Number(a.startedAt) || null,
     }))
     const v = await read($, view)
     const name = agents.find(a => a.sessionId === v.sessionId)?.name ?? v.name
@@ -351,7 +356,8 @@ async function refreshMilestone($: $, force = false) {
   const m = ref?.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/)
   if (!ref || !m) return
   const cached = await readJson($, cachePath(v, ref))
-  if (!force && cached && (await $.clock.now()) - Date.parse(cached.at) < 5 * MIN) return
+  // a cache from before 1.0.2 has no issue numbers or close times
+  if (!force && cached?.items?.[0]?.n !== undefined && (await $.clock.now()) - Date.parse(cached.at) < 5 * MIN) return
   const gh = async (path: string) => {
     const r = await $.process.run(['gh', 'api', path], { timeoutMs: 30_000 })
     return r.exitCode === 0 ? JSON.parse(r.stdout) : null
@@ -367,7 +373,7 @@ async function refreshMilestone($: $, force = false) {
     const short = (t: string) => String(t ?? '').split(' — ')[0] ?? ''
     const ms: Milestone = {
       ref, title: short(issue.title), at: new Date(await $.clock.now()).toISOString(),
-      items: subs.map((s: any) => ({ t: short(s.title), closed: s.state === 'closed', kind: kind(s.labels) })),
+      items: subs.map((s: any) => ({ n: Number(s.number), t: short(s.title), closed: s.state === 'closed', closedAt: s.closed_at ?? null, kind: kind(s.labels) })),
     }
     await $.fs.write(cachePath(v, ref), JSON.stringify(ms, null, 2) + '\n')
     await load($)
@@ -376,29 +382,34 @@ async function refreshMilestone($: $, force = false) {
 
 // the `now` tool: the agent notes what it does, your next step and the steps, for this chat only
 async function onNow($: $, call: object): Promise<any> {
-  const e: { now?: unknown; next?: unknown; steps?: unknown; milestone?: unknown } = call
+  const e: { now?: unknown; next?: unknown; steps?: unknown; milestone?: unknown; ticket?: unknown } = call
   const v = await read($, view)
   if (!v.dir || !v.sessionId) return { deny: 'headroom is not set up in this session' }
   const steps = Array.isArray(e.steps) ? e.steps.filter(okStep).map((s: any) => ({ t: clip(s.t.trim(), 60), state: s.state })) : undefined
   if (e.steps !== undefined && !steps) return { deny: 'steps: a list of {t, state: done|doing|planned}' }
+  const ticket = e.ticket === undefined ? undefined : Number(String(e.ticket).replace(/^#/, ''))
+  if (ticket !== undefined && !(Number.isInteger(ticket) && ticket >= 0)) return { deny: "ticket: an issue number in the milestone's repo, 0 to clear" }
+  const ref = typeof e.milestone === 'string' ? e.milestone.trim().replace(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+).*$/, '$1#$2') : ''
+  if (ref && !/^[\w.-]+\/[\w.-]+#\d+$/.test(ref)) return { deny: 'milestone: owner/repo#number or the issue URL' }
   const old = (await readJson($, nowPath(v))) ?? {}
   const note = {
     now: typeof e.now === 'string' ? clip(e.now.trim(), 160) : old.now ?? '',
     next: typeof e.next === 'string' ? clip(e.next.trim(), 160) : old.next ?? '',
     steps: steps ?? old.steps ?? [],
+    // the chat's own milestone (CHATS groups by it); the folder keeps one too, for chats that never set theirs
+    milestone: ref || old.milestone || '',
+    ticket: ticket ?? old.ticket ?? 0,
     at: new Date(await $.clock.now()).toISOString(),
   }
   await $.fs.write(nowPath(v), JSON.stringify(note, null, 2) + '\n')
   let said = 'Noted. The pane shows it.'
-  if (typeof e.milestone === 'string' && e.milestone.trim()) {
-    const ref = e.milestone.trim().replace(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+).*$/, '$1#$2')
-    if (!/^[\w.-]+\/[\w.-]+#\d+$/.test(ref)) return { deny: 'milestone: owner/repo#number or the issue URL' }
+  if (ref) {
     const map = (await readJson($, milestonesPath(v))) ?? {}
     await $.fs.write(milestonesPath(v), JSON.stringify({ ...map, [v.cwd]: ref }, null, 2) + '\n')
     said += ` Milestone for ${v.cwd}: ${ref}.`
   }
   await load($)
-  if (typeof e.milestone === 'string') void refreshMilestone($, true)
+  if (ref) void refreshMilestone($, true)
   return { result: 'saved', content: [{ type: 'text', text: said }] }
 }
 
@@ -421,7 +432,8 @@ export const register: Register = on => {
           'headroom: note for the side pane what you are doing now, the owner’s next step, and the steps of the work. Call it whenever the step or the next action changes; no ceremony. ' +
           'now: what you are doing, a few plain words. next: the one next action for the owner, under 2 minutes. ' +
           'steps: the whole list each time, [{t, state: done|doing|planned}], t up to 40 chars. ' +
-          'milestone: once per project, the map issue the project works toward, owner/repo#number. Every field is optional; an omitted one keeps its value.',
+          'milestone: the map issue the work moves toward, owner/repo#number. ticket: the issue number in that repo these steps belong to, 0 for none. ' +
+          'Every field is optional; an omitted one keeps its value.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -429,6 +441,7 @@ export const register: Register = on => {
             next: { type: 'string' },
             steps: { type: 'array', items: { type: 'object', properties: { t: { type: 'string' }, state: { enum: ['done', 'doing', 'planned'] } }, required: ['t', 'state'] } },
             milestone: { type: 'string' },
+            ticket: { type: 'integer' },
           },
         },
         isDeferred: false,
