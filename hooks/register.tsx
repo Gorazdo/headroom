@@ -135,8 +135,6 @@ function chatsOf(v: View): Chat[] {
 type Content = { short: string; head: Line[]; list: Line[]; start: number }
 
 function content(k: Key, v: View, cw: number, accent: string): Content {
-  const lr = (l: string, r: string, lc: Partial<Seg> = {}, rc: Partial<Seg> = { c: MUTED }): Line =>
-    r ? [{ t: pad(l, cw - len(r) - 1), ...lc }, { t: ` ${r}`, ...rc }] : [{ t: clip(l, cw), ...lc }]
   const quiet = (s: string): Line[] => [[{ t: clip(s, cw), c: MUTED }]]
   const mine = !v.isBusy
   const m = v.milestone
@@ -164,7 +162,7 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
     const rest: Line = after && free > 10 ? [{ t: ' · next: ', c: MUTED }, { t: clip(after, free - 9) }] : [{ t: ' steps', c: MUTED }]
     const title = m?.items.find(it => it.n === ticket)?.t
     const href = issueUrl(v.ref, ticket)
-    const tie: Line = ticket ? [{ t: 'for ', c: MUTED }, { t: `#${ticket}`, c: accent, bold: true, href }, { t: clip(title ? ` ${title}` : '', cw - 5 - len(String(ticket))), href }] : quiet('not tied to a ticket')[0] ?? []
+    const tie: Line = ticket ? [{ t: 'for ', c: MUTED }, { t: `#${ticket}`, c: accent, bold: true, href }, { t: clip(title ? ` ${title}` : '', cw - 5 - len(String(ticket))) }] : quiet('not tied to a ticket')[0] ?? []
     const mark = (s: string): Seg => (s === 'done' ? { t: '✓', c: MUTED } : s === 'doing' ? { t: '●', c: accent, bold: true } : { t: '○' })
     return {
       short: `${tail}${after ? ` · next: ${after}` : ' steps'}`,
@@ -178,21 +176,28 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
     if (!m) return { short: v.ref, head: quiet(`reading ${v.ref}…`), list: [], start: 0 }
     const total = m.items.length
     const done = m.items.filter(i => i.closed).length
-    const tail = total ? [{ t: ` ${done}/${total}`, bold: true }, { t: ' tickets', c: MUTED }] : [{ t: ' no tickets yet', c: MUTED }]
-    const name = clip(m.title, Math.max(8, cw - width(tail) - Math.min(total, 10) - 1))
-    const cells = bar([[done, 'suggestion']], total, cw - len(name) - 1 - width(tail))
+    // only "#N" is a link, never a title: a terminal underlines every linked cell
+    const mapN = `#${v.ref.split('#')[1]}`
+    const wide = len(mapN) + 1 + len(m.title) + 1 + Math.min(total, 10) + len(` ${done}/${total} tickets`) <= cw
+    const tail = total ? [{ t: ` ${done}/${total}`, bold: true }, ...(wide ? [{ t: ' tickets', c: MUTED }] : [])] : [{ t: ' no tickets yet', c: MUTED }]
+    const name = clip(m.title, Math.max(8, cw - len(mapN) - 1 - width(tail) - Math.min(total, 10) - 1))
+    const cells = bar([[done, 'suggestion']], total, cw - len(mapN) - 1 - len(name) - 1 - width(tail))
     const at = m.items.findIndex(i => i.n === ticket)
     // next: the map's own frontier (first open, unblocked, unclaimed sub-issue), only when the map states one
     const nx = m.items.find(i => i.n === m.next)
-    const head: Line[] = [[{ t: name, bold: true, href: issueUrl(v.ref) }, { t: ' ' }, ...cells, ...tail]]
-    if (nx) head.push([{ t: 'next: ', c: MUTED }, { t: `#${nx.n}`, bold: true, href: issueUrl(v.ref, nx.n) }, { t: clip(` ${nx.t}`, cw - 7 - len(String(nx.n))), href: issueUrl(v.ref, nx.n) }])
-    const link = (it: { n: number }, l: Line): Line => l.map((s, i) => (i === 0 ? { ...s, href: issueUrl(v.ref, it.n) } : s))
+    const head: Line[] = [[{ t: mapN, c: 'suggestion', href: issueUrl(v.ref) }, { t: ` ${name} `, bold: true }, ...cells, ...tail]]
+    if (nx) head.push([{ t: 'next: ', c: MUTED }, { t: `#${nx.n}`, bold: true, href: issueUrl(v.ref, nx.n) }, { t: clip(` ${nx.t}`, cw - 7 - len(String(nx.n))) }])
+    // a ticket row: mark, its number (the link), the title in the cells left, the kind on the right
+    const ticketRow = (it: Milestone['items'][number]): Line => {
+      const tone: Partial<Seg> = it.n === ticket ? { c: accent, bold: true } : it.closed ? { c: MUTED } : {}
+      const num = `#${it.n}`
+      const kind = it.kind ? ` ${it.kind}` : ''
+      return [{ t: `${it.n === ticket ? '▸' : it.closed ? '✓' : '○'} `, ...tone }, { t: num, ...tone, href: issueUrl(v.ref, it.n) }, { t: pad(` ${it.t}`, cw - 2 - len(num) - len(kind)), ...tone }, { t: kind, c: MUTED }]
+    }
     return {
       short: total ? `${done}/${total} tickets${nx ? ` · next #${nx.n}` : ''}` : 'no tickets yet',
       head,
-      list: m.items.map(it =>
-        link(it, it.n === ticket ? lr(`▸ ${it.t}`, it.kind, { c: accent, bold: true }) : lr(`${it.closed ? '✓' : '○'} ${it.t}`, it.kind, it.closed ? { c: MUTED } : {})),
-      ),
+      list: m.items.map(ticketRow),
       start: at >= 0 ? at : nx ? m.items.indexOf(nx) : Math.max(0, m.items.findIndex(i => !i.closed)),
     }
   }
@@ -205,16 +210,19 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
   if (closed !== null) head.push({ t: ' · ', c: MUTED }, { t: String(closed), bold: true }, { t: ` ticket${closed === 1 ? '' : 's'} closed today` })
   // one chat in one row: mark, name (and its ticket when a cell is free), its own bar on a shared column
   const row = (c: Chat, w: number): Line => {
+    const s = c.note
     const isDim = c.kind === 'idle' || c.kind === 'old'
     const tone: Partial<Seg> = c.kind === 'here' ? { c: accent, bold: true } : c.kind === 'waits' ? { bold: true } : isDim ? { c: MUTED } : {}
     const nameW = w - 2 - 1 - BAR
-    const tag = c.note?.ticket ? ` #${c.note.ticket}` : ''
-    const label = tag && len(c.name) + len(tag) <= nameW ? `${c.name}${tag}` : c.name
-    const s = c.note
+    const tag = c.note?.ticket ? `#${c.note.ticket}` : ''
+    const isTag = tag && len(c.name) + 1 + len(tag) <= nameW
+    const label: Line = isTag
+      ? [{ t: `${c.name} `, ...tone }, { t: tag, ...tone, href: issueUrl(s?.ref || v.ref, c.note?.ticket) }, { t: `${' '.repeat(nameW - len(c.name) - 1 - len(tag))} ` }]
+      : [{ t: `${pad(c.name, nameW)} `, ...tone }]
     const cells: Line = s?.total
       ? bar(c.kind === 'here' ? [[s.done, dimmed(accent)], [s.doing, accent]] : [[s.done + s.doing, isDim ? MUTED : 'text']], s.total, BAR)
       : [{ t: 'no steps', c: MUTED }]
-    return [{ t: `${DOT[c.kind]} ${pad(label, nameW)} `, ...tone }, ...cells, { t: ' '.repeat(BAR - width(cells)) }]
+    return [{ t: `${DOT[c.kind]} `, ...tone }, ...label, ...cells, { t: ' '.repeat(BAR - width(cells)) }]
   }
   const groups: [Chat['group'], string, string][] = [['mile', m?.title ?? v.ref ?? '', 'suggestion'], ['none', 'no milestone', MUTED], ['away', 'other folders', MUTED]]
   const list = groups.flatMap(([g, title, c]) => {

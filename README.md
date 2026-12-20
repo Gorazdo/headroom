@@ -11,11 +11,11 @@ One row with this chat's name in its colour (`/color`, read from the transcript;
 | block | scope | from |
 | --- | --- | --- |
 | CHATS | everywhere | `claude agents --json`, grouped: this milestone, no milestone, other folders; each chat its name (and ticket when a cell is free) and its own ▰▱ bar on one shared column, or "no steps". State is the mark and its tone alone: this chat ● in its colour, the chat waiting on you ◉ bold, working ●, idle ○ dim, blocked a week or more · dim (never counted as waiting); header: how many wait and tickets closed today |
-| MILESTONE | this project | the chat's milestone (else its folder's); header: name (a link to the map issue), ▰▱ bar, closed/total, and for a `wayfinder:map` "next: #N" (the first open sub-issue nothing blocks and nobody claimed); sub-issues via `gh` every 5 min, cached, each a link; this chat's ticket marked ▸ |
+| MILESTONE | this project | the chat's milestone (else its folder's); header: the map's #N, name, ▰▱ bar, closed/total ("tickets" when it fits), and for a `wayfinder:map` "next: #N" (the first open sub-issue nothing blocks and nobody claimed); sub-issues via `gh` every 5 min, cached, each row "#N title kind"; this chat's ticket marked ▸ |
 | STEPS | this chat | header: a ▰▱ bar, done/total, "next: <first planned step>", and the ticket the steps belong to ("for #1262 …", a link, or "not tied to a ticket"); then `✓` done, `●` in work, `○` planned |
 | NOW | this chat | whose turn it is, and what the agent noted with the `now` tool |
 
-Each block takes a fixed share of the height (35 · 20 · 20 · 25 %) whatever it holds: too much is cut with "+N more" (a block with room for one row shows the row that matters: this chat's ticket, the next one, the current step), too little stays as air. Bars are ▰▱ always: one cell per step up to 10, scaled beyond. Links are OSC 8: the text is the link, no URL is drawn. Below 15 rows each block is one line. A window too narrow for the pane (Claude Code seats one unasked from 144 columns) shows one quiet status line instead; `/headroom` opens the pane.
+Each block takes a fixed share of the height (35 · 20 · 20 · 25 %) whatever it holds: too much is cut with "+N more" (a block with room for one row shows the row that matters: this chat's ticket, the next one, the current step), too little stays as air. Bars are ▰▱ always: one cell per step up to 10, scaled beyond. Links are OSC 8 and only ever on an issue's "#N", never a title; no URL is drawn. Below 15 rows each block is one line. A window too narrow for the pane (Claude Code seats one unasked from 144 columns) shows one quiet status line instead; `/headroom` opens the pane.
 
 ## What it ships
 
