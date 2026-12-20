@@ -4,7 +4,7 @@ export type Now = { now: string; next: string; steps: Step[]; milestone: string;
 // another chat's note, as CHATS reads it
 export type Note = { done: number; doing: number; total: number; ref: string; ticket: number }
 // cache/<ref>.json: the milestone issue and its sub-issues as gh last read them
-export type Milestone = { ref: string; title: string; at: string; items: { n: number; t: string; closed: boolean; closedAt: string | null; kind: string }[] }
+export type Milestone = { ref: string; title: string; at: string; next: number | null; items: { n: number; t: string; closed: boolean; closedAt: string | null; kind: string }[] }
 // one chat from `claude agents --json`
 export type Agent = { sessionId: string; cwd: string; name: string; state?: string; status?: string; startedAt: number | null }
 export type View = {

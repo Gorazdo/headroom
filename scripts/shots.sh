@@ -50,7 +50,7 @@ chmod +x "$out/.bin/claude"
 aug=$(($(date -j -f %Y-%m-%d 2026-08-04 +%s) * 1000))
 jq -n --arg p "$proj" --argjson aug "$aug" --argjson t "$(($(date +%s) * 1000 - 3600000))" '[
   {sessionId: "f1", cwd: $p, name: "Software factory research and plan", kind: "interactive", status: "busy", startedAt: $t},
-  {sessionId: "f2", cwd: $p, name: "Slow Ask page on HDD", kind: "interactive", status: "busy", startedAt: $t},
+  {sessionId: "f2", cwd: $p, name: "Slow Ask page on HDD", kind: "interactive", status: "waiting", startedAt: $t},
   {sessionId: "f3", cwd: "/w/other", name: "supabase-preview-deploy-fix", kind: "interactive", status: "idle", startedAt: $t},
   {sessionId: "f4", cwd: $p, name: "Live MDX Components", kind: "background", state: "blocked", startedAt: $aug},
   {sessionId: "f5", cwd: $p, name: "TRL-6 | Work", kind: "background", state: "blocked", startedAt: $aug}]' >"$out/.chats.json"
@@ -75,7 +75,7 @@ prep() { rm -rf "$data" && mkdir -p "$data"; }
 # ---- 01 the empty state: no note, no milestone, an empty log ----
 prep
 start 170 44
-until_shows '╭─ NOW' && until_shows 'nothing noted yet' && until_shows 'no milestone' 40 && shot 01-empty
+until_shows '╭─ CHATS' && until_shows 'nothing noted yet' && until_shows 'no milestone' 40 && shot 01-empty
 
 # ---- 02–05 the full pane at three heights and under the minimum ----
 prep
@@ -86,13 +86,14 @@ prep
 } >"$data/activity.jsonl"
 jq -n --arg p "$proj" '{($p): "Gorazdo/neurofolio#1257"}' >"$data/milestones.json"
 start 170 44
-until_shows '╭─ NOW'
+until_shows '╭─ CHATS'
 id=$(sid)
 [ -n "$id" ] && [ "$id" != null ] || { echo "FAIL no session id for the shots session"; fail=1; }
 mkdir -p "$data/now"
-# two fixture chats noted steps: one on the milestone with a ticket, one with no milestone and no ticket
+# fixture chats noted steps: one on the milestone with a ticket; 9 steps (one cell each) and 14 (scaled to the bar), no milestone
 jq -n '{steps: [{t: "a", state: "done"}, {t: "b", state: "done"}, {t: "c", state: "doing"}, {t: "d", state: "planned"}], milestone: "Gorazdo/neurofolio#1257", ticket: 1264}' >"$data/now/f1.json"
-jq -n '{steps: [{t: "a", state: "done"}, {t: "b", state: "planned"}]}' >"$data/now/f2.json"
+jq -n '{steps: ([range(9)] | map({t: "s", state: (if . < 5 then "done" else "planned" end)}))}' >"$data/now/f2.json"
+jq -n '{steps: ([range(14)] | map({t: "s", state: (if . < 3 then "done" else "planned" end)}))}' >"$data/now/f3.json"
 jq -n '{milestone: "Gorazdo/neurofolio#1257", ticket: 1262, now: "Porting the approved pane into the plugin", next: "Open the PNGs and say what reads as a mess",
   steps: [{t: "Read the approved layout", state: "done"}, {t: "Port the pane", state: "done"}, {t: "Take real-frame shots", state: "doing"},
           {t: "Run the checks", state: "planned"}, {t: "Ship 1.0.0", state: "planned"}, {t: "Update the marketplace", state: "planned"}]}' >"$data/now/$id.json"
@@ -109,7 +110,7 @@ tm kill-server
 # ---- 06 live: the chat colour from /color, one real call of the now tool keyed by this session ----
 prep
 start 170 44 live
-until_shows '╭─ NOW'
+until_shows '╭─ CHATS'
 id=$(sid)
 # the NOW frame in the fallback teal, before /color
 frame() { tm capture-pane -e -p -t s | grep -F "NOW" | grep -oE "38;5;[0-9]+m(.\[48;5;[0-9]+m)?╭" | head -1; }

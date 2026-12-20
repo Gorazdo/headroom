@@ -4,9 +4,9 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Agent, Milestone, Note, Now, View } from '../types'
 
 // headroom 1.0: a read-only side pane. No keys, no buttons, nothing sends a prompt or starts a session.
-// One header row (this chat's name, in its colour), then four outlined blocks, always in this order,
-// each a fixed share of the rows under the header whatever they hold:
-//   NOW 25 % · STEPS 20 % · MILESTONE 20 % · CHATS 35 %
+// One header row (this chat's name, in its colour), then four outlined blocks, broad to narrow, so NOW sits
+// nearest the prompt, each a fixed share of the rows under the header whatever they hold:
+//   CHATS 35 % · MILESTONE 20 % · STEPS 20 % · NOW 25 %
 // Too much is cut with "+N more"; too little leaves air inside the frame. Below MIN_ROWS each block is
 // one line: its title and its most telling value.
 // Sources: NOW and STEPS, the agent's `now` tool (one file per chat, which also ties the chat to a milestone
@@ -33,10 +33,10 @@ const view = atom({ plugin: 'headroom', key: 'view' } as const, EMPTY, { shape: 
 
 // ---- drawing: lines of segments, a pure function of the view and the room ----
 
-type Seg = { t: string; c?: string; dim?: boolean; bold?: boolean }
+type Seg = { t: string; c?: string; dim?: boolean; bold?: boolean; href?: string }
 type Line = Seg[]
 type Key = 'now' | 'steps' | 'mile' | 'chats'
-const ORDER: Key[] = ['now', 'steps', 'mile', 'chats']
+const ORDER: Key[] = ['chats', 'mile', 'steps', 'now']
 const PCT: Record<Key, number> = { now: 25, steps: 20, mile: 20, chats: 35 }
 const TITLE: Record<Key, [string, string]> = { now: ['NOW', 'this chat'], steps: ['STEPS', 'this chat'], mile: ['MILESTONE', 'this project'], chats: ['CHATS', 'everywhere'] }
 
@@ -83,29 +83,35 @@ export const chatColor = (name: string | null) => (name && SHADES[name]) || FALL
 const dimmed = (c: string) =>
   c.startsWith('#') ? `#${[1, 3, 5].map(i => Math.round((parseInt(c.slice(i, i + 2), 16) + 128) / 2).toString(16).padStart(2, '0')).join('')}` : '#4f9188'
 
-// a progress bar, filled from the left by count: ▰ per filled item in its colour, ▱ for the rest; █░ scaled when the items do not fit
+// a progress bar, filled from the left by count: ▰ per filled item in its colour, ▱ for the rest; one cell
+// per item up to `room`, scaled down to `room` cells beyond it, still ▰▱
 function bar(fills: [number, string][], total: number, room: number): Seg[] {
   if (!total || room < 1) return []
-  const isFit = total <= room
-  const n = isFit ? total : room
+  const n = Math.min(total, room)
   const out: Seg[] = []
   let at = 0
   let sum = 0
   for (const [k, c] of fills) {
     sum += k
     const to = Math.round((n * sum) / total)
-    if (to > at) out.push({ t: (isFit ? '▰' : '█').repeat(to - at), c })
+    if (to > at) out.push({ t: '▰'.repeat(to - at), c })
     at = Math.max(at, to)
   }
-  if (n > at) out.push({ t: (isFit ? '▱' : '░').repeat(n - at), c: MUTED })
+  if (n > at) out.push({ t: '▱'.repeat(n - at), c: MUTED })
   return out
 }
 
 type Kind = 'here' | 'waits' | 'work' | 'idle' | 'old'
 type Chat = { name: string; kind: Kind; note: Note | undefined; group: 'mile' | 'none' | 'away' }
 const RANK = { here: 0, waits: 1, work: 2, idle: 3, old: 4 }
-const DOT = { here: '●', waits: '●', work: '●', idle: '○', old: '·' }
-const WORD = { here: 'here', waits: 'waits', work: 'works', idle: 'idle', old: 'old' }
+// state is the mark and the tone alone: this chat ● in its colour, the one waiting on you ◉ bold, working ●, idle ○ and old · dimmed
+const DOT = { here: '●', waits: '◉', work: '●', idle: '○', old: '·' }
+const BAR = 10 // CHATS bars: one column, one width
+// the issue's page, for a link; no URL text is drawn
+const issueUrl = (ref: string | null, n?: number) => {
+  const m = ref?.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/)
+  return m ? `https://github.com/${m[1]}/issues/${n ?? m[2]}` : undefined
+}
 // a worktree under the project folder counts as the same folder
 const isNear = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
 
@@ -151,14 +157,18 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
     if (!steps.length) return { short: 'no steps yet', head: quiet('no steps yet'), list: [], start: 0 }
     const count = (s: string) => steps.filter(x => x.state === s).length
     const tail = `${count('done')}/${steps.length}`
-    const rest = ` steps${count('doing') ? ` · ${count('doing')} now` : ''}`
-    const cells = bar([[count('done'), dimmed(accent)], [count('doing'), accent]], steps.length, cw - len(tail) - len(rest) - 2)
+    const cells = bar([[count('done'), dimmed(accent)], [count('doing'), accent]], steps.length, BAR)
+    // what comes after: the first planned step (the doing one is already marked in the list)
+    const after = steps.find(s => s.state === 'planned')?.t
+    const free = cw - width(cells) - 2 - len(tail)
+    const rest: Line = after && free > 10 ? [{ t: ' · next: ', c: MUTED }, { t: clip(after, free - 9) }] : [{ t: ' steps', c: MUTED }]
     const title = m?.items.find(it => it.n === ticket)?.t
-    const tie: Line = ticket ? [{ t: 'for ', c: MUTED }, { t: `#${ticket}`, c: accent, bold: true }, { t: clip(title ? ` ${title}` : '', cw - 5 - len(String(ticket))) }] : quiet('not tied to a ticket')[0] ?? []
+    const href = issueUrl(v.ref, ticket)
+    const tie: Line = ticket ? [{ t: 'for ', c: MUTED }, { t: `#${ticket}`, c: accent, bold: true, href }, { t: clip(title ? ` ${title}` : '', cw - 5 - len(String(ticket))), href }] : quiet('not tied to a ticket')[0] ?? []
     const mark = (s: string): Seg => (s === 'done' ? { t: '✓', c: MUTED } : s === 'doing' ? { t: '●', c: accent, bold: true } : { t: '○' })
     return {
-      short: `${tail}${rest}`,
-      head: [[...cells, { t: '  ' }, { t: tail, bold: true }, { t: rest, c: MUTED }], tie],
+      short: `${tail}${after ? ` · next: ${after}` : ' steps'}`,
+      head: [[...cells, { t: '  ' }, { t: tail, bold: true }, ...rest], tie],
       list: steps.map(s => [mark(s.state), { t: clip(` ${s.t}`, cw - 1), ...(s.state === 'doing' ? { bold: true } : s.state === 'done' ? { c: MUTED } : {}) }]),
       start: Math.max(0, steps.findIndex(s => s.state !== 'done')),
     }
@@ -172,13 +182,18 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
     const name = clip(m.title, Math.max(8, cw - width(tail) - Math.min(total, 10) - 1))
     const cells = bar([[done, 'suggestion']], total, cw - len(name) - 1 - width(tail))
     const at = m.items.findIndex(i => i.n === ticket)
+    // next: the map's own frontier (first open, unblocked, unclaimed sub-issue), only when the map states one
+    const nx = m.items.find(i => i.n === m.next)
+    const head: Line[] = [[{ t: name, bold: true, href: issueUrl(v.ref) }, { t: ' ' }, ...cells, ...tail]]
+    if (nx) head.push([{ t: 'next: ', c: MUTED }, { t: `#${nx.n}`, bold: true, href: issueUrl(v.ref, nx.n) }, { t: clip(` ${nx.t}`, cw - 7 - len(String(nx.n))), href: issueUrl(v.ref, nx.n) }])
+    const link = (it: { n: number }, l: Line): Line => l.map((s, i) => (i === 0 ? { ...s, href: issueUrl(v.ref, it.n) } : s))
     return {
-      short: total ? `${done}/${total} tickets` : 'no tickets yet',
-      head: [[{ t: `${name} `, bold: true }, ...cells, ...tail]],
+      short: total ? `${done}/${total} tickets${nx ? ` · next #${nx.n}` : ''}` : 'no tickets yet',
+      head,
       list: m.items.map(it =>
-        it.n === ticket ? lr(`▸ ${it.t}`, it.kind, { c: accent, bold: true }) : lr(`${it.closed ? '✓' : '○'} ${it.t}`, it.kind, it.closed ? { c: MUTED } : {}),
+        link(it, it.n === ticket ? lr(`▸ ${it.t}`, it.kind, { c: accent, bold: true }) : lr(`${it.closed ? '✓' : '○'} ${it.t}`, it.kind, it.closed ? { c: MUTED } : {})),
       ),
-      start: at >= 0 ? at : Math.max(0, m.items.findIndex(i => !i.closed)),
+      start: at >= 0 ? at : nx ? m.items.indexOf(nx) : Math.max(0, m.items.findIndex(i => !i.closed)),
     }
   }
   if (!v.agents) return { short: 'reading…', head: quiet('reading your chats…'), list: [], start: 0 }
@@ -188,20 +203,18 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
   const closed = m ? m.items.filter(i => i.closedAt && day(Date.parse(i.closedAt)) === day(v.at)).length : null
   const head: Line = [...(waits ? [{ t: String(waits), bold: true }, { t: ' waits' }] : [{ t: 'nothing waits', c: MUTED }])]
   if (closed !== null) head.push({ t: ' · ', c: MUTED }, { t: String(closed), bold: true }, { t: ` ticket${closed === 1 ? '' : 's'} closed today` })
-  // one chat in one row: mark, name (and its ticket when a cell is free), its own bar and done/total, whose turn
+  // one chat in one row: mark, name (and its ticket when a cell is free), its own bar on a shared column
   const row = (c: Chat, w: number): Line => {
-    const tone: Partial<Seg> = c.kind === 'here' ? { c: accent, bold: true } : c.kind === 'waits' ? { bold: true } : c.kind === 'work' ? {} : { c: MUTED }
-    const nameW = w - 2 - 1 - 12 - 1 - 5
+    const isDim = c.kind === 'idle' || c.kind === 'old'
+    const tone: Partial<Seg> = c.kind === 'here' ? { c: accent, bold: true } : c.kind === 'waits' ? { bold: true } : isDim ? { c: MUTED } : {}
+    const nameW = w - 2 - 1 - BAR
     const tag = c.note?.ticket ? ` #${c.note.ticket}` : ''
     const label = tag && len(c.name) + len(tag) <= nameW ? `${c.name}${tag}` : c.name
     const s = c.note
-    const prog: Line = s?.total
-      ? (() => {
-          const cells = bar(c.kind === 'here' ? [[s.done, dimmed(accent)], [s.doing, accent]] : [[s.done + s.doing, c.kind === 'idle' || c.kind === 'old' ? MUTED : 'text']], s.total, 7)
-          return [...cells, { t: ' '.repeat(8 - width(cells)) }, { t: pad(`${s.done}/${s.total}`, 4), ...(c.kind === 'idle' || c.kind === 'old' ? { c: MUTED } : {}) }]
-        })()
-      : [{ t: pad('no steps', 12), c: MUTED }]
-    return [{ t: `${DOT[c.kind]} ${pad(label, nameW)} `, ...tone }, ...prog, { t: ` ${WORD[c.kind].padStart(5)}`, ...(c.kind === 'here' ? { c: accent } : c.kind === 'waits' ? { bold: true } : { c: MUTED }) }]
+    const cells: Line = s?.total
+      ? bar(c.kind === 'here' ? [[s.done, dimmed(accent)], [s.doing, accent]] : [[s.done + s.doing, isDim ? MUTED : 'text']], s.total, BAR)
+      : [{ t: 'no steps', c: MUTED }]
+    return [{ t: `${DOT[c.kind]} ${pad(label, nameW)} `, ...tone }, ...cells, { t: ' '.repeat(BAR - width(cells)) }]
   }
   const groups: [Chat['group'], string, string][] = [['mile', m?.title ?? v.ref ?? '', 'suggestion'], ['none', 'no milestone', MUTED], ['away', 'other folders', MUTED]]
   const list = groups.flatMap(([g, title, c]) => {
@@ -218,14 +231,17 @@ function block(k: Key, n: number, v: View, w: number, accent: string): Line[] {
   const c = content(k, v, cw, accent)
   const frame: Partial<Seg> = k === 'now' ? { c: accent } : k === 'steps' ? { c: dimmed(accent) } : k === 'mile' ? { c: 'suggestion' } : {}
   const inner = n - 2
-  const isSplit = c.head.length && c.list.length && inner >= c.head.length + 3
-  const top: (Line | 'rule')[] = isSplit ? [...c.head, 'rule'] : c.head
+  // tight: the head's first line, then one list row before its later lines
+  const head = c.list.length ? c.head.slice(0, Math.max(1, inner - 1)) : c.head
+  const isSplit = head.length && c.list.length && inner >= head.length + 3
+  const top: (Line | 'rule')[] = isSplit ? [...head, 'rule'] : head
   const room = inner - top.length
   let body = c.list
   if (c.list.length > room) {
     const rest = Math.max(0, room - 1)
     const from = Math.max(0, Math.min(c.start, c.list.length - rest))
-    body = room > 0 ? [...c.list.slice(from, from + rest), [{ t: `+${c.list.length - rest} more`, c: MUTED }]] : []
+    // one row: the row that matters (this chat's ticket, the next one, the current step), no "+N more"
+    body = room === 1 ? c.list.slice(c.start, c.start + 1) : room > 1 ? [...c.list.slice(from, from + rest), [{ t: `+${c.list.length - rest} more`, c: MUTED }]] : []
   }
   const rows = [...top, ...body].slice(0, inner)
   while (rows.length < inner) rows.push([])
@@ -356,8 +372,8 @@ async function refreshMilestone($: $, force = false) {
   const m = ref?.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/)
   if (!ref || !m) return
   const cached = await readJson($, cachePath(v, ref))
-  // a cache from before 1.0.2 has no issue numbers or close times
-  if (!force && cached?.items?.[0]?.n !== undefined && (await $.clock.now()) - Date.parse(cached.at) < 5 * MIN) return
+  // a cache from before 1.0.3 has no frontier
+  if (!force && cached && 'next' in cached && (await $.clock.now()) - Date.parse(cached.at) < 5 * MIN) return
   const gh = async (path: string) => {
     const r = await $.process.run(['gh', 'api', path], { timeoutMs: 30_000 })
     return r.exitCode === 0 ? JSON.parse(r.stdout) : null
@@ -367,12 +383,16 @@ async function refreshMilestone($: $, force = false) {
     const subs = await gh(`repos/${m[1]}/issues/${m[2]}/sub_issues?per_page=100`)
     if (!issue || !Array.isArray(subs)) return
     const kind = (labels: any[]) => {
-      const l = (labels ?? []).map((x: any) => String(x?.name ?? ''))
+      const l = (labels ?? []).map((x: any) => String(x?.name ?? '').replace(/^wayfinder:/, ''))
       return l.includes('research') ? 'research' : l.includes('grilling') ? 'decide' : l.includes('task') ? 'build' : ''
     }
     const short = (t: string) => String(t ?? '').split(' — ')[0] ?? ''
+    // a wayfinder map states its order: the frontier is the open sub-issues no open issue blocks and nobody
+    // claimed, taken first in the map's order. Any other issue states none, so no next
+    const isMap = (issue.labels ?? []).some((l: any) => l?.name === 'wayfinder:map')
+    const front = isMap ? subs.find((s: any) => s.state === 'open' && s.issue_dependencies_summary?.blocked_by === 0 && !s.assignees?.length) : null
     const ms: Milestone = {
-      ref, title: short(issue.title), at: new Date(await $.clock.now()).toISOString(),
+      ref, title: short(issue.title), at: new Date(await $.clock.now()).toISOString(), next: front ? Number(front.number) : null,
       items: subs.map((s: any) => ({ n: Number(s.number), t: short(s.title), closed: s.state === 'closed', closedAt: s.closed_at ?? null, kind: kind(s.labels) })),
     }
     await $.fs.write(cachePath(v, ref), JSON.stringify(ms, null, 2) + '\n')
@@ -494,14 +514,19 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Link } = $.ui.resolve(e)
     const v = await read($, view)
     const lines = paneLines(v, e.props.scroll?.bodyRows ?? 40, Math.max(24, (e.props.bodyColumns ?? COLUMNS) - 1))
     return (
       <Box flexDirection="column">
         {lines.map((l, i) => (
           <Text key={`l${i}`} wrap="truncate-end">
-            {l.length ? l.map((s, j) => <Text key={`s${j}`} color={s.c} dimColor={s.dim} bold={s.bold}>{s.t}</Text>) : ' '}
+            {l.length
+              ? l.map((s, j) => {
+                  const t = <Text key={`s${j}`} color={s.c} dimColor={s.dim} bold={s.bold}>{s.t}</Text>
+                  return s.href ? <Link key={`k${j}`} href={s.href}>{t}</Link> : t
+                })
+              : ' '}
           </Text>
         ))}
       </Box>

@@ -1,9 +1,9 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-// The read-only pane on a disk in memory: four blocks in order at every height, the calm empty state,
-// the `now` tool keyed by this chat's session id, its ticket marked in MILESTONE and named in STEPS,
-// CHATS grouped by milestone with each chat's own bar, the one-line form under the minimum.
+// The read-only pane on a disk in memory: four blocks in order (broad to narrow) at every height, the calm
+// empty state, the `now` tool keyed by this chat's session id, its ticket marked and linked in MILESTONE and
+// named in STEPS, the map's next ticket, CHATS grouped by milestone with bars on one grid, the one-line form.
 // The live check is scripts/shots.sh.
 
 const HOME = '/home/t'
@@ -25,15 +25,19 @@ const AGENTS = [
   { sessionId: 'b', cwd: '/w/app/.claude/worktrees/x', name: 'Factory', kind: 'interactive', status: 'busy', startedAt: NOW - 3_600_000 },
   { sessionId: 'c', cwd: '/w/app', name: 'Live MDX Components', kind: 'background', state: 'blocked', startedAt: Date.parse('2026-08-01T10:00:00Z') },
   { sessionId: 'd', cwd: '/w/heat', name: 'Heating', kind: 'interactive', status: 'idle', startedAt: NOW - 3_600_000 },
+  { sessionId: 'e', cwd: '/w/app', name: 'Nine steps', kind: 'interactive', status: 'waiting', startedAt: NOW - 3_600_000 },
 ]
 const CACHE = JSON.stringify({
-  ref: REF, title: 'Headless v1', at: new Date(NOW).toISOString(),
+  ref: REF, title: 'Headless v1', at: new Date(NOW).toISOString(), next: 1265,
   items: [
     { n: 1258, t: 'Consent screen', closed: true, closedAt: new Date(NOW - 3_600_000).toISOString(), kind: 'research' },
     { n: 1259, t: 'Actor seam', closed: false, closedAt: null, kind: 'decide' },
     { n: 1265, t: 'Paid e2e lane', closed: false, closedAt: null, kind: 'build' },
   ],
 })
+// the map's frontier: 1 is closed, 2 is claimed, 3 is blocked, 4 is the first takeable
+const sub = (n: number, state: string, blocked: number, who: string[] = []) => ({ number: n, title: `T${n} — long`, state, closed_at: null, labels: [{ name: 'wayfinder:task' }], assignees: who.map(login => ({ login })), issue_dependencies_summary: { blocked_by: blocked } })
+const SUBS = [sub(1, 'closed', 0), sub(2, 'open', 0, ['x']), sub(3, 'open', 1), sub(4, 'open', 0), sub(5, 'open', 0)]
 const note = (o: object) => JSON.stringify({ now: '', next: '', steps: [], ...o })
 
 function world(on: On, files: Map<string, string>) {
@@ -51,7 +55,7 @@ function world(on: On, files: Map<string, string>) {
   on('fs.write', (_, e) => (files.set(e.path, e.text), { value: undefined }))
   on('process.run', (_, e) => {
     runs.push([...e.argv])
-    const out = e.argv[0] === 'claude' ? AGENTS : e.argv[2]?.includes('sub_issues') ? [] : { title: 'x' }
+    const out = e.argv[0] === 'claude' ? AGENTS : e.argv[2]?.includes('sub_issues') ? SUBS : { title: 'Map — x', labels: [{ name: 'wayfinder:map' }] }
     return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('session.id', () => ({ value: SID }))
@@ -65,7 +69,11 @@ function world(on: On, files: Map<string, string>) {
 }
 async function lines($: any, rows: number): Promise<string[]> {
   const ui = await $.ui.mount(pane(rows))
-  const out = ((await ui.findAll({ type: 'Text' })) as { props: Record<string, unknown>; text: string }[]).filter(t => t.props.wrap === 'truncate-end').map(t => t.text)
+  // a Link's text in the found tree carries its href too; the terminal draws only the text
+  const hrefs: string[] = (await ui.findAll({ type: 'Link' })).map((l: any) => String(l.props.href))
+  const out = ((await ui.findAll({ type: 'Text' })) as { props: Record<string, unknown>; text: string }[])
+    .filter(t => t.props.wrap === 'truncate-end')
+    .map(t => hrefs.reduce((x, h) => x.split(h).join(''), t.text))
   await ui.unmount()
   return out
 }
@@ -78,7 +86,7 @@ test('empty: four framed blocks in order, each saying in a few words what will a
   await $.session.start(START)
   await settle(clock)
   const ls = await lines($, 40)
-  expect(titles(ls)).toEqual(['NOW', 'STEPS', 'MILESTONE', 'CHATS'])
+  expect(titles(ls)).toEqual(['CHATS', 'MILESTONE', 'STEPS', 'NOW'])
   const all = ls.join('\n')
   expect(all).toMatch(/Your move/)
   expect(all).toMatch(/nothing noted yet/)
@@ -88,13 +96,13 @@ test('empty: four framed blocks in order, each saying in a few words what will a
   expect(all).not.toMatch(/TODAY|⚠|overdue|streak/)
 })
 
-test('fixed shares: every block keeps its rows and its place, at 16 (the minimum), 40 and 60 rows', async ($, on) => {
+test('fixed shares: every block keeps its rows and its place, at 15 (the minimum), 40 and 60 rows', async ($, on) => {
   world(on, new Map())
   await $.session.start(START)
-  for (const rows of [16, 40, 60]) {
+  for (const rows of [15, 40, 60]) {
     const ls = await lines($, rows)
     expect(ls.length).toBe(rows)
-    expect(titles(ls)).toEqual(['NOW', 'STEPS', 'MILESTONE', 'CHATS'])
+    expect(titles(ls)).toEqual(['CHATS', 'MILESTONE', 'STEPS', 'NOW'])
     for (const l of ls.slice(1)) expect([...l].length).toBe(41)
   }
 })
@@ -102,9 +110,9 @@ test('fixed shares: every block keeps its rows and its place, at 16 (the minimum
 test('under the minimum: one line per block, its title and its most telling value', async ($, on) => {
   world(on, new Map())
   await $.session.start(START)
-  const ls = await lines($, 15)
+  const ls = await lines($, 14)
   expect(ls.length).toBe(5)
-  expect(ls.slice(1).map(l => l.split(/\s+/)[0])).toEqual(['NOW', 'STEPS', 'MILESTONE', 'CHATS'])
+  expect(ls.slice(1).map(l => l.split(/\s+/)[0])).toEqual(['CHATS', 'MILESTONE', 'STEPS', 'NOW'])
 })
 
 test('the now tool writes this chat’s file, keyed by its session id; the STEPS header is a bar, a count and its ticket', async ($, on) => {
@@ -120,7 +128,7 @@ test('the now tool writes this chat’s file, keyed by its session id; the STEPS
   expect(ls.join('\n')).toMatch(/Look at the shots/)
   // the header sits right under the title, then a rule, then the list
   const at = ls.findIndex(l => l.startsWith('╭─ STEPS'))
-  expect(ls[at + 1]).toMatch(/▰▰▱ +1\/3 steps · 1 now/)
+  expect(ls[at + 1]).toMatch(/▰▰▱ +1\/3 · next: Ship 1\.0\.2/)
   expect(ls[at + 2]).toMatch(/not tied to a ticket/)
   expect(ls[at + 3]).toMatch(/^├─+┤$/)
   await $.tool.call({ tool: NOW_TOOL, ticket: 1262 })
@@ -135,23 +143,43 @@ test('milestone: its ticket ▸ in MILESTONE and named in STEPS; set per chat an
     [`${DIR}/now/${SID}.json`, note({ steps: [{ t: 'Read it', state: 'doing' }], milestone: REF, ticket: 1259 })],
     [`${DIR}/cache/Gorazdo_neurofolio_1257.json`, CACHE],
   ])
-  const { runs } = world(on, files)
+  const { runs, clock } = world(on, files)
   await $.session.start(START)
   const all = (await lines($, 60)).join('\n')
   expect(all).toMatch(/Headless v1 ▰▱▱ 1\/3 tickets/)
   expect(all).toMatch(/▸ Actor seam +decide/)
   expect(all).toMatch(/for #1259 Actor seam/)
+  expect(all).toMatch(/next: #1265 Paid e2e lane/)
+  // links, no URL text: the map, each ticket row, the "for #N" line
+  const ui = await $.ui.mount(pane(60))
+  const hrefs = (await ui.findAll({ type: 'Link' })).map(l => String(l.props.href))
+  await ui.unmount()
+  expect(hrefs).toContain('https://github.com/Gorazdo/neurofolio/issues/1257')
+  expect(hrefs).toContain('https://github.com/Gorazdo/neurofolio/issues/1258')
+  expect(hrefs.filter(h => h.endsWith('/1259')).length).toBeGreaterThanOrEqual(3)
+  // one list row: this chat's ticket, no "+N more"
+  const small = await lines($, 22)
+  const m = small.findIndex(l => l.startsWith('╭─ MILESTONE'))
+  const box = small.slice(m, small.findIndex((l, i) => i > m && l.startsWith('╰'))).join('\n')
+  expect(box).toMatch(/▸ Actor seam/)
+  expect(box).not.toMatch(/more/)
   // a fresh cache is not read again from GitHub
   expect(runs.some(r => r[0] === 'gh')).toBe(false)
   await $.tool.call({ tool: NOW_TOOL, milestone: 'https://github.com/o/r/issues/9' })
   expect(JSON.parse(files.get(`${DIR}/milestones.json`) ?? '{}')['/w/app']).toBe('o/r#9')
   expect(JSON.parse(files.get(`${DIR}/now/${SID}.json`) ?? '{}').milestone).toBe('o/r#9')
+  // a wayfinder map's next: the first open sub-issue nothing blocks and nobody claimed, in the map's order
+  await settle(clock)
+  const fetched = JSON.parse(files.get(`${DIR}/cache/o_r_9.json`) ?? '{}')
+  expect(fetched.next).toBe(4)
+  expect(fetched.items[0].kind).toBe('build')
 })
 
 test('chats: grouped by milestone, each with its own bar or "no steps"; old chats never wait; closed today in the header', async ($, on) => {
   const files = new Map<string, string>([
     [`${DIR}/now/${SID}.json`, note({ milestone: REF })],
     [`${DIR}/now/b.json`, note({ steps: [{ t: 'a', state: 'done' }, { t: 'b', state: 'doing' }, { t: 'c', state: 'planned' }], milestone: REF, ticket: 1259 })],
+    [`${DIR}/now/e.json`, note({ steps: [...Array(9)].map((_, i) => ({ t: `s${i}`, state: i < 2 ? 'done' : 'planned' })), milestone: REF })],
     [`${DIR}/cache/Gorazdo_neurofolio_1257.json`, CACHE],
   ])
   const { clock } = world(on, files)
@@ -159,11 +187,16 @@ test('chats: grouped by milestone, each with its own bar or "no steps"; old chat
   await settle(clock)
   const ls = await lines($, 60)
   const at = ls.findIndex(l => l.startsWith('╭─ CHATS'))
-  const chats = ls.slice(at).join('\n')
-  expect(ls[at + 1]).toMatch(/1 waits · 1 ticket closed today/)
-  expect(chats).toMatch(/Headless v1[\s\S]*├ ● Pane for head… +no steps +here[\s\S]*└ ● Factory #1259 +▰▰▱ +1\/3 +works/)
-  expect(chats).toMatch(/no milestone\s*│\n│ └ · Live MDX Comp.* +no steps +old/)
-  expect(chats).toMatch(/other folders\s*│\n│ └ ○ Heating +no steps +idle/)
+  const chats = ls.slice(at, ls.findIndex((l, i) => i > at && l.startsWith('╰')) + 1).join('\n')
+  expect(ls[at + 1]).toMatch(/2 waits · 1 ticket closed today/)
+  // the waiting chat ◉ first after this one; no counts, no state words; 9 steps still ▰▱, one cell each
+  expect(chats).toMatch(/Headless v1[\s\S]*├ ● Pane for headroom +no steps +│\n│ ├ ◉ Nine steps +▰▰▱{7} +│\n│ └ ● Factory #1259 +▰▰▱ +│/)
+  expect(chats).toMatch(/no milestone\s*│\n│ └ · Live MDX Components +no steps +│/)
+  expect(chats).toMatch(/other folders\s*│\n│ └ ○ Heating +no steps +│/)
+  expect(chats).not.toMatch(/█|░|\d\/\d|works|idle|\bhere\b/)
+  // every bar starts on one column
+  const cols = ls.filter(l => /[▰▱]|no steps/.test(l) && /^│ [├└]/.test(l)).map(l => l.search(/[▰▱]|no steps/))
+  expect(new Set(cols).size).toBe(1)
 })
 
 test('the chat colour: the last agent-color row of the transcript, our own shade of it', async ($, on) => {
