@@ -11,12 +11,12 @@ One row with this chat's name in its colour (`/color`, read from the transcript;
 | block | scope | from |
 | --- | --- | --- |
 | NOW | this chat | whose turn it is, and what the agent noted with the `now` tool |
-| STEPS | this chat | the step list from the same tool: `✓` done, `●` in work, `○` planned |
-| MILESTONE | this project | the map issue set once per folder; its sub-issues via `gh`, every 5 min, cached; closed = `■` |
+| STEPS | this chat | the step list from the same tool: a ▰▱ bar (done dim, in work bright), then `✓` done, `●` in work, `○` planned |
+| MILESTONE | this project | the map issue set once per folder; its sub-issues via `gh`, every 5 min, cached; a ▰▱ bar of closed tickets |
 | CHATS | everywhere | `claude agents --json`; chats blocked for a week or more are dim and never counted as waiting |
 | TODAY | everywhere | the activity log: since the last pause (15 min without prompts), prompts today, Claude turns finished, chats touched |
 
-Each block takes a fixed share of the height (20 · 20 · 25 · 20 · 15 %) whatever it holds: too much is cut with "+N more", too little stays as air. Below 18 rows each block is one line. A window too narrow for the pane (Claude Code seats one unasked from 144 columns) shows one quiet status line instead; `/headroom` opens the pane.
+Each block takes a fixed share of the height (30 · 20 · 15 · 20 · 15 %) whatever it holds: too much is cut with "+N more", too little stays as air. Below 21 rows each block is one line. A window too narrow for the pane (Claude Code seats one unasked from 144 columns) shows one quiet status line instead; `/headroom` opens the pane.
 
 ## What it ships
 

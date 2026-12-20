@@ -37,7 +37,7 @@ type Seg = { t: string; c?: string; dim?: boolean; bold?: boolean }
 type Line = Seg[]
 type Key = 'now' | 'steps' | 'mile' | 'chats' | 'today'
 const ORDER: Key[] = ['now', 'steps', 'mile', 'chats', 'today']
-const PCT: Record<Key, number> = { now: 20, steps: 20, mile: 25, chats: 20, today: 15 }
+const PCT: Record<Key, number> = { now: 30, steps: 20, mile: 15, chats: 20, today: 15 }
 const TITLE: Record<Key, [string, string]> = {
   now: ['NOW', 'this chat'], steps: ['STEPS', 'this chat'], mile: ['MILESTONE', 'this project'], chats: ['CHATS', 'everywhere'], today: ['TODAY', 'everywhere'],
 }
@@ -100,7 +100,26 @@ function chatsOf(v: View): Chat[] {
 const RANK = { here: 0, waits: 1, work: 2, idle: 3, old: 4 }
 const GLYPH = { here: '●', waits: '●', work: '●', idle: '○', old: '·' }
 
-type Content = { short: string; head: Line[]; list: Line[]; start: number }
+// a progress bar, filled from the left by count: ▰ per filled item in its colour, ▱ for the rest; █░ scaled when the items do not fit
+function bar(fills: [number, string][], total: number, room: number): Seg[] {
+  if (!total || room < 1) return []
+  const isFit = total <= room
+  const n = isFit ? total : room
+  const out: Seg[] = []
+  let at = 0
+  let sum = 0
+  for (const [k, c] of fills) {
+    sum += k
+    const to = Math.round((n * sum) / total)
+    if (to > at) out.push({ t: (isFit ? "▰" : "█").repeat(to - at), c })
+    at = Math.max(at, to)
+  }
+  if (n > at) out.push({ t: (isFit ? "▱" : "░").repeat(n - at), c: MUTED })
+  return out
+}
+
+// one: the line a block shows when it has a single row, when that is not its first head line
+type Content = { short: string; head: Line[]; list: Line[]; start: number; one?: Line }
 
 function content(k: Key, v: View, cw: number, accent: string): Content {
   const lr = (l: string, r: string, lc: Partial<Seg> = {}, rc: Partial<Seg> = { c: MUTED }): Line =>
@@ -111,7 +130,7 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
     const turn = mine ? 'Your move' : 'Claude is working'
     const n = v.now
     const head: Line[] = [[{ t: turn, c: accent, bold: true }]]
-    if (!n) return { short: turn, head: [...head, ...quiet('What Claude is doing and your next step show here once it notes them.')], list: [], start: 0 }
+    if (!n) return { short: `${turn} · nothing noted yet`, head: [...head, ...quiet("nothing noted yet")], list: [], start: 0 }
     const main = mine ? n.next || n.now : n.now || n.next
     for (const t of wrap(main ?? '', cw).slice(0, 2)) head.push([{ t, bold: true }])
     const then = mine ? (v.lastStopAt ? `Claude finished ${ago(Math.max(0, v.at - v.lastStopAt))} ago` : '') : n.next ? `then you: ${n.next}` : ''
@@ -120,13 +139,12 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
   }
   if (k === 'steps') {
     const steps = v.now?.steps ?? []
-    if (!steps.length) return { short: 'no steps yet', head: quiet('Claude lists the steps here when the work has more than one.'), list: [], start: 0 }
+    if (!steps.length) return { short: 'no steps yet', head: quiet("no steps yet"), list: [], start: 0 }
     const count = (s: string) => steps.filter(x => x.state === s).length
     const label = [count('done') && `${count('done')} done`, count('doing') && `${count('doing')} now`, count('planned') && `${count('planned')} next`].filter(Boolean).join(' · ')
     const mark = (s: string): Seg => (s === 'done' ? { t: '✓', c: MUTED } : s === 'doing' ? { t: '●', c: accent, bold: true } : { t: '○' })
-    const room = cw - len(label) - 1
-    const strip = steps.length * 2 - 1 <= room ? steps.flatMap((s, i) => (i ? [{ t: ' ' }, mark(s.state)] : [mark(s.state)])) : []
-    const used = strip.length ? steps.length * 2 - 1 : 0
+    const strip = bar([[count("done"), dimmed(accent)], [count("doing"), accent]], steps.length, cw - len(label) - 2)
+    const used = width(strip)
     return {
       short: label,
       head: [[...strip, { t: ' '.repeat(Math.max(0, cw - used - len(label))) }, { t: label, c: MUTED }]],
@@ -136,23 +154,18 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
   }
   if (k === 'mile') {
     const m = v.milestone
-    if (!v.ref) return { short: 'none set', head: quiet('This project’s milestone and its tickets show here once Claude sets one.'), list: [], start: 0 }
+    if (!v.ref) return { short: "no milestone yet", head: quiet("no milestone yet"), list: [], start: 0 }
     if (!m) return { short: v.ref, head: quiet(`Reading ${v.ref} from GitHub…`), list: [], start: 0 }
     const total = m.items.length
     const done = m.items.filter(i => i.closed).length
     const label = total ? `${done} of ${total} closed` : 'no tickets yet'
     const room = cw - len(label) - 2
-    let bar: Seg[]
-    if (!total) bar = []
-    else if (total * 2 - 1 <= room) bar = m.items.flatMap((it, i) => [...(i ? [{ t: ' ' }] : []), it.closed ? { t: '■', c: 'suggestion' } : { t: '□', c: MUTED }])
-    else {
-      const d = Math.round((room * done) / total)
-      bar = [{ t: '█'.repeat(d), c: 'suggestion' }, { t: '░'.repeat(room - d), c: MUTED }]
-    }
-    const used = width([...bar])
+    const cells = bar([[done, "suggestion"]], total, room)
+    const used = width(cells)
     return {
       short: label,
-      head: [[{ t: clip(m.title, cw), bold: true }], [...bar, { t: ' '.repeat(Math.max(0, cw - used - len(label))) }, { t: label, bold: true }]],
+      head: [[{ t: clip(m.title, cw), bold: true }], [...cells, { t: ' '.repeat(Math.max(0, cw - used - len(label))) }, { t: label, bold: true }]],
+      one: [...cells, { t: " ".repeat(Math.max(0, cw - used - len(label))) }, { t: label, bold: true }],
       list: m.items.map(it => lr(`${it.closed ? '✓' : '○'} ${it.t}`, it.kind, it.closed ? { c: MUTED } : {})),
       start: Math.max(0, m.items.findIndex(i => !i.closed)),
     }
@@ -193,6 +206,7 @@ function block(k: Key, n: number, v: View, w: number, accent: string): Line[] {
   let lines: Line[]
   if (all.length <= room) lines = room >= all.length + 2 ? [[], ...all] : all
   // two rows or fewer: no row spent on "+N more", the head and then the current item
+  else if (room === 1 && c.one) lines = [c.one]
   else if (room <= 2) lines = [...c.head, ...c.list.slice(c.start)].slice(0, room)
   else {
     const keep = Math.min(c.head.length, room - 1)

@@ -70,16 +70,17 @@ test('empty: five framed blocks in order, each saying calmly what will appear', 
   expect(titles(ls)).toEqual(['NOW', 'STEPS', 'MILESTONE', 'CHATS', 'TODAY'])
   const all = ls.join('\n')
   expect(all).toMatch(/Your move/)
-  expect(all).toMatch(/What Claude is doing and your next/)
-  expect(all).toMatch(/milestone and its/)
+  expect(all).toMatch(/nothing noted yet/)
+  expect(all).toMatch(/no steps yet/)
+  expect(all).toMatch(/no milestone yet/)
   expect(ls[0]).toMatch(/^Pane for headroom/)
   expect(all).not.toMatch(/⚠|overdue|streak/)
 })
 
-test('fixed shares: every block keeps its rows and its place, at 20, 40 and 60 rows', async ($, on) => {
+test('fixed shares: every block keeps its rows and its place, at 21 (the minimum), 40 and 60 rows', async ($, on) => {
   world(on, new Map())
   await $.session.start(START)
-  for (const rows of [20, 40, 60]) {
+  for (const rows of [21, 40, 60]) {
     const ls = await lines($, rows)
     expect(ls.length).toBe(rows)
     expect(titles(ls)).toEqual(['NOW', 'STEPS', 'MILESTONE', 'CHATS', 'TODAY'])
@@ -90,7 +91,7 @@ test('fixed shares: every block keeps its rows and its place, at 20, 40 and 60 r
 test('under the minimum: one line per block, its title and its most telling value', async ($, on) => {
   world(on, new Map())
   await $.session.start(START)
-  const ls = await lines($, 12)
+  const ls = await lines($, 20)
   expect(ls.length).toBe(6)
   expect(ls.slice(1).map(l => l.split(/\s+/)[0])).toEqual(['NOW', 'STEPS', 'MILESTONE', 'CHATS', 'TODAY'])
 })
@@ -106,14 +107,14 @@ test('the now tool writes this chat’s file, keyed by its session id; NOW and S
   expect(JSON.parse(files.get(`${DIR}/now/${SID}.json`) ?? '{}').next).toBe('Look at the shots')
   const all = (await lines($, 40)).join('\n')
   expect(all).toMatch(/Look at the shots/)
-  expect(all).toMatch(/✓ ● ○ +1 done · 1 now · 1 next/)
+  expect(all).toMatch(/▰▰▱ +1 done · 1 now · 1 next/)
   expect(all).toMatch(/● Port the pane/)
   // an omitted field keeps its value
   await $.tool.call({ tool: NOW_TOOL, now: 'Taking shots' })
   expect(JSON.parse(files.get(`${DIR}/now/${SID}.json`) ?? '{}').steps.length).toBe(3)
 })
 
-test('milestone: set once per folder, read from the cache, closed tickets as ■', async ($, on) => {
+test('milestone: set once per folder, read from the cache, closed tickets fill a ▰▱ bar from the left', async ($, on) => {
   const files = new Map<string, string>([
     [`${DIR}/milestones.json`, JSON.stringify({ '/w/app': 'Gorazdo/neurofolio#1257' })],
     [
@@ -126,10 +127,12 @@ test('milestone: set once per folder, read from the cache, closed tickets as ■
   ])
   const { runs } = world(on, files)
   await $.session.start(START)
-  const all = (await lines($, 40)).join('\n')
+  const all = (await lines($, 60)).join('\n')
   expect(all).toMatch(/Headless v1/)
-  expect(all).toMatch(/■ □ □ +1 of 3 closed/)
+  expect(all).toMatch(/▰▱▱ +1 of 3 closed/)
   expect(all).toMatch(/○ Actor seam +decide/)
+  // one row left: the bar, not the title
+  expect((await lines($, 21)).join("\n")).toMatch(/▰▱▱ +1 of 3 closed/)
   // a fresh cache is not read again from GitHub
   expect(runs.some(r => r[0] === 'gh')).toBe(false)
   await $.tool.call({ tool: NOW_TOOL, milestone: 'https://github.com/o/r/issues/9' })

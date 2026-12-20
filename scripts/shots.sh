@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The visual loop: drives a real `claude --plugin-dir <repo>` in tmux and writes PNGs to shots/ (gitignored).
 # One command: bash scripts/shots.sh
-#   01 the empty state · 02–04 the pane at about 20, 40 and 60 rows · 05 under the minimum
+#   01 the empty state · 02–04 the pane at about 20, 22, 40 and 60 rows · 05 well under the minimum
 #   06 live: /color purple and one real `now` tool call (haiku, a few cents) · 07 the status line in a narrow window
 # Never touches your real data: HEADROOM_DIR points at shots/.data, the chats are fixtures plus this run's own.
 # Every claude it starts lives in this tmux server and ends with it. Outside 06 the model is unreachable.
@@ -75,7 +75,7 @@ prep() { rm -rf "$data" && mkdir -p "$data"; }
 # ---- 01 the empty state: no note, no milestone, an empty log ----
 prep
 start 170 44
-until_shows '╭─ NOW' && until_shows 'show here once it' && until_shows 'waits on you' 40 && shot 01-empty
+until_shows '╭─ NOW' && until_shows 'nothing noted yet' && until_shows 'waits on you' 40 && shot 01-empty
 
 # ---- 02–05 the full pane at three heights and under the minimum ----
 prep
@@ -95,7 +95,7 @@ jq -n '{now: "Porting the approved pane into the plugin", next: "Open the PNGs a
           {t: "Run the checks", state: "planned"}, {t: "Ship 1.0.0", state: "planned"}, {t: "Update the marketplace", state: "planned"}]}' >"$data/now/$id.json"
 until_shows 'Headless v1' 60 && until_shows 'closed' && until_shows 'Take real-frame shots' && until_shows "6 chats" 40
 # the pane gets about 8 rows fewer than the terminal
-for size in "28 02-rows-20" "48 03-rows-40" "68 04-rows-60" "22 05-under-minimum"; do
+for size in "28 02-rows-20" "30 02b-rows-22" "48 03-rows-40" "68 04-rows-60" "22 05-under-minimum"; do
   set -- $size
   tm resize-window -t s -x 170 -y "$1"
   nap 3
