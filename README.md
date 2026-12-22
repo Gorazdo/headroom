@@ -15,7 +15,7 @@ One row with this chat's name in its colour (`/color`, read from the transcript;
 | STEPS | this chat | header: a ▰▱ bar, done/total, "next: <first planned step>", and the ticket the steps belong to ("for #1262 …", a link, or "not tied to a ticket"); then `✓` done, `●` in work, `○` planned |
 | NOW | this chat | whose turn it is, and what the agent noted with the `now` tool |
 
-Each block takes a fixed share of the height (35 · 20 · 20 · 25 %) whatever it holds: too much is cut with "+N more" (a block with room for one row shows the row that matters: this chat's ticket, the next one, the current step), too little stays as air. Bars are ▰▱ always: one cell per step up to 10, scaled beyond. Links are OSC 8 and only ever on an issue's "#N", never a title; no URL is drawn. Below 15 rows each block is one line. A window too narrow for the pane (Claude Code seats one unasked from 144 columns) shows one quiet status line instead; `/headroom` opens the pane.
+Each block takes a fixed share of the height (35 · 20 · 20 · 25 %) whatever it holds: too much is cut with "+N more" (a block with room for one row shows the row that matters: this chat's ticket, the next one, the current step), too little stays as air. Bars are ▰▱ always: one cell per step up to 10, scaled beyond. Links are OSC 8 on a single ↗ cell after an issue's "#N" (the terminal underlines every linked cell, so the number and title stay plain); no URL is drawn. Below 15 rows each block is one line. A window too narrow for the pane (Claude Code seats one unasked from 144 columns) shows one quiet status line instead; `/headroom` opens the pane.
 
 ## What it ships
 

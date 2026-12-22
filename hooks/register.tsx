@@ -108,6 +108,9 @@ const RANK = { here: 0, waits: 1, work: 2, idle: 3, old: 4 }
 // this chat is ▸ (the mark MILESTONE gives this chat's ticket) in bold, since other chats now wear their colours too
 const DOT = { here: '▸', waits: '◉', work: '●', idle: '○', old: '·' }
 const BAR = 10 // CHATS bars: one column, one width
+// a link is one ↗ cell after an issue's "#N": the terminal underlines every OSC 8 cell it draws (the pane
+// adds no underline), so only the arrow is linked and the number stays plain
+const go = (href: string | undefined): Seg => ({ t: '↗', c: MUTED, href })
 // the issue's page, for a link; no URL text is drawn
 const issueUrl = (ref: string | null, n?: number) => {
   const m = ref?.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/)
@@ -163,7 +166,7 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
     const rest: Line = after && free > 10 ? [{ t: ' · next: ', c: MUTED }, { t: clip(after, free - 9) }] : [{ t: ' steps', c: MUTED }]
     const title = m?.items.find(it => it.n === ticket)?.t
     const href = issueUrl(v.ref, ticket)
-    const tie: Line = ticket ? [{ t: 'for ', c: MUTED }, { t: `#${ticket}`, c: accent, bold: true, href }, { t: clip(title ? ` ${title}` : '', cw - 5 - len(String(ticket))) }] : quiet('not tied to a ticket')[0] ?? []
+    const tie: Line = ticket ? [{ t: 'for ', c: MUTED }, { t: `#${ticket}`, c: accent, bold: true }, go(href), { t: clip(title ? ` ${title}` : '', cw - 6 - len(String(ticket))) }] : quiet('not tied to a ticket')[0] ?? []
     const mark = (s: string): Seg => (s === 'done' ? { t: '✓', c: MUTED } : s === 'doing' ? { t: '●', c: accent, bold: true } : { t: '○' })
     return {
       short: `${tail}${after ? ` · next: ${after}` : ' steps'}`,
@@ -178,7 +181,7 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
     const total = m.items.length
     const done = m.items.filter(i => i.closed).length
     // only "#N" is a link, never a title: a terminal underlines every linked cell
-    const mapN = `#${v.ref.split('#')[1]}`
+    const mapN = `#${v.ref.split('#')[1]}↗` // its width; drawn as the number then go()
     const wide = len(mapN) + 1 + len(m.title) + 1 + Math.min(total, 10) + len(` ${done}/${total} tickets`) <= cw
     const tail = total ? [{ t: ` ${done}/${total}`, bold: true }, ...(wide ? [{ t: ' tickets', c: MUTED }] : [])] : [{ t: ' no tickets yet', c: MUTED }]
     const name = clip(m.title, Math.max(8, cw - len(mapN) - 1 - width(tail) - Math.min(total, 10) - 1))
@@ -186,14 +189,14 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
     const at = m.items.findIndex(i => i.n === ticket)
     // next: the map's own frontier (first open, unblocked, unclaimed sub-issue), only when the map states one
     const nx = m.items.find(i => i.n === m.next)
-    const head: Line[] = [[{ t: mapN, c: 'suggestion', href: issueUrl(v.ref) }, { t: ` ${name} `, bold: true }, ...cells, ...tail]]
-    if (nx) head.push([{ t: 'next: ', c: MUTED }, { t: `#${nx.n}`, bold: true, href: issueUrl(v.ref, nx.n) }, { t: clip(` ${nx.t}`, cw - 7 - len(String(nx.n))) }])
+    const head: Line[] = [[{ t: mapN.slice(0, -1), c: 'suggestion' }, go(issueUrl(v.ref)), { t: ` ${name} `, bold: true }, ...cells, ...tail]]
+    if (nx) head.push([{ t: 'next: ', c: MUTED }, { t: `#${nx.n}`, bold: true }, go(issueUrl(v.ref, nx.n)), { t: clip(` ${nx.t}`, cw - 8 - len(String(nx.n))) }])
     // a ticket row: mark, its number (the link), the title in the cells left, the kind on the right
     const ticketRow = (it: Milestone['items'][number]): Line => {
       const tone: Partial<Seg> = it.n === ticket ? { c: accent, bold: true } : it.closed ? { c: MUTED } : {}
       const num = `#${it.n}`
       const kind = it.kind ? ` ${it.kind}` : ''
-      return [{ t: `${it.n === ticket ? '▸' : it.closed ? '✓' : '○'} `, ...tone }, { t: num, ...tone, href: issueUrl(v.ref, it.n) }, { t: pad(` ${it.t}`, cw - 2 - len(num) - len(kind)), ...tone }, { t: kind, c: MUTED }]
+      return [{ t: `${it.n === ticket ? '▸' : it.closed ? '✓' : '○'} `, ...tone }, { t: num, ...tone }, go(issueUrl(v.ref, it.n)), { t: pad(` ${it.t}`, cw - 3 - len(num) - len(kind)), ...tone }, { t: kind, c: MUTED }]
     }
     return {
       short: total ? `${done}/${total} tickets${nx ? ` · next #${nx.n}` : ''}` : 'no tickets yet',
@@ -218,9 +221,11 @@ function content(k: Key, v: View, cw: number, accent: string): Content {
     const tone: Partial<Seg> = { c: hue, bold: c.kind === 'here' || c.kind === 'waits' }
     const nameW = w - 2 - 1 - BAR
     const tag = c.note?.ticket ? `#${c.note.ticket}` : ''
+    // the tag when it fits, its ↗ link only when that fits too
     const isTag = tag && len(c.name) + 1 + len(tag) <= nameW
+    const isGo = isTag && len(c.name) + 2 + len(tag) <= nameW
     const label: Line = isTag
-      ? [{ t: `${c.name} `, ...tone }, { t: tag, ...tone, href: issueUrl(s?.ref || v.ref, c.note?.ticket) }, { t: `${' '.repeat(nameW - len(c.name) - 1 - len(tag))} ` }]
+      ? [{ t: `${c.name} `, ...tone }, { t: tag, ...tone }, ...(isGo ? [go(issueUrl(s?.ref || v.ref, c.note?.ticket))] : []), { t: `${' '.repeat(nameW - len(c.name) - 1 - len(tag) - (isGo ? 1 : 0))} ` }]
       : [{ t: `${pad(c.name, nameW)} `, ...tone }]
     const cells: Line = s?.total
       ? bar(c.kind === 'here' ? [[s.done, dimmed(accent)], [s.doing, accent]] : [[s.done + s.doing, hue ?? 'text']], s.total, BAR)

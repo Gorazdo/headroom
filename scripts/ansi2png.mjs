@@ -17,7 +17,7 @@ function xterm(n) {
   return `rgb(${f(Math.floor(k / 36))},${f(Math.floor(k / 6) % 6)},${f(k % 6)})`
 }
 // block glyphs come from a fallback font in the browser, wider than a cell: pin each to one cell
-const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/[▰▱●○◉✓·▸]/g, c => `<span style="display:inline-block;width:1ch;text-align:center">${c}</span>`)
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/[▰▱●○◉✓·▸↗]/g, c => `<span style="display:inline-block;width:1ch;text-align:center">${c}</span>`)
 
 // one line of SGR-coloured text to spans; the state carries across lines as tmux emits it
 function line(text, st) {
